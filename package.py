@@ -34,5 +34,6 @@ def commands():
     # The tool's AYON creator, registered by ayon-launch-environment (IPluginPaths) or the
     # ayon-aftereffects fork (docs/AYON_REZ_PLAN.md section 4)
     env.TS_AYON_CREATE_PATHS.append("{root}/ayon_plugins/create")
-    # The panel button in the ayon-aftereffects fork: "label=module:function"
-    env.TS_AYON_AE_TOOLS.append("Render Queue...=ts_ae_comp_to_render_queue.integrations.ayon.launch:show")
+    # The panel button in the ayon-aftereffects fork: "Label=package.module.function" (no ":",
+    # which is the path separator on Linux and macOS)
+    env.TS_AYON_AE_TOOLS.append("Render Queue...=ts_ae_comp_to_render_queue.integrations.ayon.launch.show")

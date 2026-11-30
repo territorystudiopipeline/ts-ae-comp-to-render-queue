@@ -125,7 +125,7 @@ def commands():
     env.TS_AE_COMP_TO_RENDER_QUEUE_ROOT = "{root}"
     env.PYBLISHPLUGINPATH.append("{root}/ayon_plugins/publish")
     env.TS_AYON_CREATE_PATHS.append("{root}/ayon_plugins/create")
-    env.TS_AYON_AE_TOOLS.append("Render Queue...=ts_ae_comp_to_render_queue.integrations.ayon.launch:show")
+    env.TS_AYON_AE_TOOLS.append("Render Queue...=ts_ae_comp_to_render_queue.integrations.ayon.launch.show")
 ```
 
 The last two variables are the whole contract with the AYON side (section 4). Another studio tool,
@@ -153,7 +153,7 @@ such as scene_fx_manager, adds itself to the panel the same way, with one line i
 `territorystudiopipeline/ayon-aftereffects`, tracking ynput, with one small generic patch:
 
 - **Panel:** a "Studio tools" section built at panel load from a new route, `get_studio_tools`. It
-  lists the `TS_AYON_AE_TOOLS` entries (`label=module:function`). A second route,
+  lists the `TS_AYON_AE_TOOLS` entries (`Label=package.module.function`; no `:`, the Linux/macOS path separator). A second route,
   `studio_tool_route(id)`, imports the module and calls the function on the main thread. The `.zxp`
   is rebuilt once, and adding later tools needs no panel change.
 - **Creator settings:** `enabled` added to `CreateRenderPlugin`.
