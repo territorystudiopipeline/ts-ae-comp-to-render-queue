@@ -161,25 +161,39 @@ such as scene_fx_manager, adds itself to the panel the same way, with one line i
 - **Versioning:** the addon version is upstream's version plus a studio suffix. Rebasing on each
   ynput release is the cost; keeping the patch generic keeps that small, and it can be offered upstream.
 
-**Studio addon** (`territorystudiopipeline/ayon-territory`, **decision D2**: new, or an existing
-studio addon):
+**Studio addon: `territorystudiopipeline/ayon-launch-environment`** (decision D2, answered). It's
+the studio's AYON addon for launch environments, and it's owned and changed separately from this
+project. **This project makes no changes to it.** The items below are *suggested additions* for its
+owners. They're kept generic (nothing render-queue-specific), so any rez-packaged tool can use them
+the same way.
 
-- **Prelaunch hook for `aftereffects`:** resolves the rez request from settings, merges that
-  environment into the launch environment, and writes the tool's settings overrides to a JSON file
-  named by `TS_COMP_TO_RQ_SETTINGS`.
-- **`IPluginPaths`:** create and publish paths for `aftereffects`, read from `TS_AYON_CREATE_PATHS`
-  and `PYBLISHPLUGINPATH`, so both come from the rez package version actually resolved.
-- **Settings, with studio and project overrides:**
-  - the rez requests per host, e.g. `["ae_render_queue-2.1", "ts_qt_utils"]`;
-  - render queue tool overrides, such as the Deadline defaults and the render pool;
+- **Suggested: rez environment in the launch.** A prelaunch hook that resolves the rez requests set
+  for the app being launched and merges that environment into the launch environment. It may already
+  do this, or plan to; see D3.
+- **Suggested: plug-in paths from the environment.** `IPluginPaths` returning create (and load)
+  paths for a host from `TS_AYON_CREATE_PATHS` (and `TS_AYON_LOAD_PATHS`) in the launch environment.
+  Publish paths already work through `PYBLISHPLUGINPATH` with no addon change.
+- **Suggested: settings, with studio and project overrides.**
+  - the rez requests per app, e.g. `["ae_render_queue-2.1", "ts_qt_utils"]`;
+  - optional per-package settings overrides: a mapping of environment variable to JSON written
+    to a file at launch, e.g. `TS_COMP_TO_RQ_SETTINGS`;
   - a developer override: an extra rez packages path, or `TS_REZ_REQUEST_OVERRIDE` in the
     environment.
+
+**If those suggestions aren't taken up:**
+
+| Need | Fallback |
+|---|---|
+| rez environment in the launch | whatever mechanism already puts the AE rez resolve into AYON launches (D3); otherwise this blocks the AYON route |
+| creator path registration | the ayon-aftereffects fork's `install()` registers paths from `TS_AYON_CREATE_PATHS` (about five more lines in the fork) |
+| per-project tool settings | the rez package defaults, plus an optional project JSON file on disk named by `TS_COMP_TO_RQ_SETTINGS` (the same mechanism, set by hand) |
+| render pool per project | an AYON project attribute (D7) |
 
 ### 4.3 Switching versions
 
 | Who | How |
 |---|---|
-| Release | `rez release` v2.1.0, then change the request in the studio addon's studio settings. It applies at the next After Effects launch. |
+| Release | `rez release` v2.1.0, then change the request wherever the After Effects rez request is set (ayon-launch-environment settings, if the suggestion is taken up). It applies at the next After Effects launch. |
 | One project | project override of the request (pin, or try a release candidate) |
 | Rollback | set the request back; the previous package is still installed |
 | Developer | point the override at a local `rez build --install` path |
@@ -343,7 +357,7 @@ its shot's product. Three things need care:
 | 2. After Effects host | JSX library, both transports, mock tests, local render monitor on the new host | queue snapshot, apply and render work in After Effects through `AfterFX.com` |
 | 3. Services and UI port | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end outside AYON (`python -m ae_render_queue`) |
 | 4. AYON integration | creator, context picker, per-item paths, publish plug-ins, `launch.show()` | the creator works from the Publisher with the Script Editor as the launcher |
-| 5. Entry points | fork (panel and `enabled`), studio addon (rez prelaunch, `IPluginPaths`, settings) | button opens the tool in a test bundle; version switching works |
+| 5. Entry points | fork (panel and `enabled`); ayon-launch-environment changes as agreed with its owners (or the fallbacks in 4.2) | button opens the tool in a test bundle; version switching works |
 | 6. Pilot | one project, AYON's render creator off, checklist run by an artist | sign-off |
 | 7. Roll-out and clean-up | docs, convertor if needed, Toolkit-era code removed from `main` | |
 
@@ -367,7 +381,7 @@ Phases 2 and 3 don't depend on AYON, so they can run while the AYON-side decisio
 | | Decision | Proposal |
 |---|---|---|
 | D1 | rez package name | `ae_render_queue` |
-| D2 | studio addon: new repo or an existing one | new `ayon-territory`, unless one exists |
+| D2 | studio addon: new repo or an existing one | **answered:** `ayon-launch-environment` (owned separately; suggestions only, section 4.2) |
 | D3 | does After Effects already launch inside a rez resolve? | if yes, extend that request; if no, the studio addon builds it |
 | D4 | one instance per managed item (tick = active), or only for ticked items | one per item |
 | D5 | convert existing AYON `render` instances | only if projects already used AYON's creator |
