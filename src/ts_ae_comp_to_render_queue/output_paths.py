@@ -13,7 +13,8 @@ entity type (``@shot_aftereffects_render_root`` and so on). Here that becomes:
 
 Templates are Python format strings filled with AYON template data (``{root[work]}``,
 ``{project[name]}``, ``{folder[path]}``, ``{user[name]}`` ...) plus ``name``, ``version``, ``ext``,
-``ae_comp_name`` and ``frame``. ``name`` and ``version`` come from the work file name, as before.
+``ae_comp_name`` and ``frame``. ``version`` comes from the work file name; ``name`` is the task
+name plus the work file's comment (see work_name).
 
 Plain Python: the AYON template data comes from integrations/ayon/context.py.
 """
@@ -56,16 +57,36 @@ def template_key(preset_path, movie_formats, use_comp_name, render_scene):
 
 def parse_workfile_name(file_name, regex):
     """
-    ``(name, version)`` from the work file name, e.g. ``sh010_comp_v003.aep`` -> ``("comp", 3)``.
+    The groups the ``workfile_regex`` setting reads from the work file name: ``version`` (an int)
+    always, and ``name`` / ``comment`` when the pattern has them and they matched.
 
-    :param regex: Pattern with ``name`` and ``version`` groups (``workfile_regex`` setting).
+    AYON names work files ``{folder[name]}_{task[name]}_v###<_{comment}>.aep`` (anatomy ``work``
+    template ``default``), so the default pattern only reads the version and the comment, and the
+    work name comes from the task (see work_name). A Toolkit-style pattern with a ``name`` group
+    still works.
     """
     match = re.match(regex, file_name or "")
     if not match:
         raise OutputPathError(
-            "Couldn't read the name and version from the project file name '%s'. "
+            "Couldn't read the version from the project file name '%s'. "
             "Save the project as a work file first." % file_name)
-    return match.group("name"), int(match.group("version"))
+    groups = dict((key, value) for key, value in match.groupdict().items() if value)
+    groups["version"] = int(match.group("version"))
+    return groups
+
+
+def work_name(parsed, template_data):
+    """
+    ``{name}`` in the path templates: the name the pattern read, or else the task name, with the
+    work file's comment when there is one ("comp", "comp_cleanup"), so work files with different
+    comments render to different folders.
+    """
+    if parsed.get("name"):
+        return parsed["name"]
+    task = (template_data.get("task") or {}).get("name") if isinstance(template_data.get("task"), dict) else None
+    if not task:
+        raise OutputPathError("The current context has no task, so the render folder name is unknown.")
+    return "%s_%s" % (task, parsed["comment"]) if parsed.get("comment") else task
 
 
 def _format(template, data, setting_name):
@@ -106,7 +127,8 @@ def build_output_path(templates, template_data, preset_path, movie_formats, work
     :param bool render_scene: Return the render scene ``.aep`` path instead of the output path.
     """
     key = template_key(preset_path, movie_formats, use_comp_name, render_scene)
-    name, version = parse_workfile_name(workfile_name, templates["workfile_regex"])
+    parsed = parse_workfile_name(workfile_name, templates["workfile_regex"])
+    name, version = work_name(parsed, template_data), parsed["version"]
 
     data = dict(template_data)
     data.update({

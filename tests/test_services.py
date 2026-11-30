@@ -19,10 +19,10 @@ from ts_ae_comp_to_render_queue.testing.demo_project import demo_state
 ROOT = "/mnt/projects"
 TEMPLATE_DATA = {
     "root": {"work": ROOT}, "project": {"name": "ABC", "code": "abc"}, "user": {"name": "jdoe"},
-    "folder": {"name": "sq010", "type": "Sequence", "path": "/sequences/sq010", "parents": ["sequences"]},
-    "hierarchy": "sequences",
+    "folder": {"name": "sq010", "type": "Sequence", "path": "/shots/sq010", "parents": ["shots"]},
+    "hierarchy": "shots", "task": {"name": "comp", "type": "Comp"}, "app": "aftereffects",
 }
-RENDERS = os.path.normpath(ROOT + "/ABC/sequences/sq010/_work/aftereffects/renders/comp/v003")
+RENDERS = os.path.normpath(ROOT + "/ABC/shots/sq010/_work/aftereffects/renders/comp/v003")
 COMP_101 = {"id": 101, "name": "sh010_comp", "frameRate": 25, "frameDuration": 0.04, "duration": 4.0,
             "displayStartFrame": 1000, "displayStartTime": 40.0, "workAreaStart": 1.0,
             "workAreaDuration": 2.0, "width": 1920, "height": 1080}

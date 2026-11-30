@@ -41,13 +41,13 @@
     "afterfx_timeout": 0,
 
     "output_templates": {
-        "workfile_regex": "^(?P<prefix>.*)_(?P<name>.*)_v(?P<version>\\d{3})",
+        "workfile_regex": "^(?P<prefix>.+)_v(?P<version>\\d{3,})(?:_(?P<comment>[^.]+))?\\.[A-Za-z0-9]+$",
         "sequence_frame_token": "[####]",
 
         "render_root_profiles": [
             {
                 "folder_types": [],
-                "render_root": "{root[work]}/{project[name]}{folder[path]}/_work/aftereffects/renders"
+                "render_root": "{root[work]}/{project[name]}{folder[path]}/_work/{app}/renders"
             }
         ],
         "project_render_root": "{root[work]}/{project[name]}/artists/{user[name]}/aftereffects/renders",

@@ -24,7 +24,7 @@ def _comp(comp_id, name, duration=4.0, work_area=(1.0, 2.0), fps=25, display_sta
 
 DEMO_STATE = {
     "version": "26.0x15",
-    "file": "/projects/ABC/sequences/sq010/_work/aftereffects/scenes/sq010_comp_v003.aep",
+    "file": "/projects/ABC/shots/sq010/_work/aftereffects/sq010_comp_v003.aep",
     "displayStartFrame": 0,
     "rendering": False,
     "nextId": 500,
@@ -57,8 +57,8 @@ DEMO_STATE = {
 # Template data for a sequence-level context, like integrations/ayon/context.py returns
 DEMO_TEMPLATE_DATA = {
     "root": {"work": "/projects"}, "project": {"name": "ABC", "code": "abc"}, "user": {"name": "artist"},
-    "folder": {"name": "sq010", "type": "Sequence", "path": "/sequences/sq010", "parents": ["sequences"]},
-    "hierarchy": "sequences", "task": {"name": "comp", "type": "Compositing"},
+    "folder": {"name": "sq010", "type": "Sequence", "path": "/shots/sq010", "parents": ["shots"]},
+    "hierarchy": "shots", "task": {"name": "comp", "type": "Comp"}, "app": "aftereffects",
 }
 
 

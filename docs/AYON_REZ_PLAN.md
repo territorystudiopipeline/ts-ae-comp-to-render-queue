@@ -371,6 +371,28 @@ Consequences for the creator:
 render paths almost certainly need new templates (risk R6): they depend on the anatomy templates
 and folder paths, which aren't in `core` (still needed).
 
+## 7b. What the project anatomy tells us
+
+- **Root:** one root, `work` (`X:` / `/mnt/share/projects` / `/Volumes/projects-a`), as the default
+  templates assumed.
+- **Work files:** `{root[work]}/{project[name]}/{hierarchy}/{folder[name]}/_work/{app}`, named
+  `{folder[name]}_{task[name]}_v###<_{comment}>.{ext}`. The tool now takes `{name}` from the task
+  (plus the comment) and only reads the version and comment from the file name, so task names with
+  an underscore (`comp_wip`) and commented work files work.
+- **Render location (D11, answered):** renders go into the AYON work directory,
+  `.../{folder}/_work/aftereffects/renders/<task[_comment]>/v###/...`, the same shape as the Toolkit
+  layout but under the new folder structure (`shots/...`, `assets/...`). The folder path is the
+  disk path, so risk R6 is resolved.
+- **Publishing:** the `render` publish template is
+  `.../{folder}/_publishes/{product[type]}/{product[name]}/v###/{representation}/{product[name]}_v###.####.ext`.
+  Integration copies the renders there; nothing in the tool depends on it.
+- **Task types:** the product name profiles target `Comp`, `Art`, `OnSetGraphics` and
+  `ScreenGraphics`. The project also has a separate `Compositing` task type, which the `comp`,
+  `precomp`, `retime` and `slapcomp` profiles don't cover.
+- **Render pool:** the project attributes have no render pool yet; an AYON admin needs to add
+  `aeRenderPool` (D7) before the Deadline pool can come from AYON.
+- **Frame defaults:** `frameStart` 1001, 25 fps, 1920x1080.
+
 ## 8. Testing
 
 - **Unit tests (pytest, no After Effects):**
@@ -422,7 +444,7 @@ Phases 1–3 don't depend on AYON, so they can start now.
 | R3 | `QtPy` from rez shadowing AYON's `qtpy` (rez paths come first on `PYTHONPATH`) | Weak requirement (`~QtPy`) not requested in the After Effects resolve; `ensure_binding()` at launch. Worth checking with `ayon-launch-environment`'s owners. |
 | R4 | AYON After Effects collection re-queues Done items (`getRenderInfo`) | Read the time span before (exists); the window treats re-queued copies as the same item (match by comp and output path). |
 | R5 | Product version clashes when several work files publish to one shot | **Resolved:** `follow_workfile_version` is off in the studio settings, so each product takes its own next version. |
-| R6 | AYON folder paths don't mirror the disk layout the templates assume | Confirm before phase 4 (see the README's mapping assumptions). |
+| R6 | AYON folder paths don't mirror the disk layout the templates assume | **Resolved:** the anatomy builds paths from the folder path (`{hierarchy}/{folder[name]}`), and the defaults now follow the anatomy work directory. |
 | R7 | Comp naming isn't consistent enough for the rules | The rules are settings; unmatched comps are flagged, not guessed; the picker covers the rest. |
 
 ## 11. Decisions
@@ -439,4 +461,4 @@ Phases 1–3 don't depend on AYON, so they can start now.
 | D8 | Toolkit launcher in v2 | removed; Toolkit projects stay on `v1.4.x` |
 | D9 | support `element` (base type `prerender`) from this tool | **open**; AYON's After Effects plug-ins only collect `render` |
 | D10 | two items publishing the same product (e.g. two `comp` items on one shot) | **open**; proposal: refuse in the window and in a validator |
-| D11 | render output layout under AYON (`shots/` vs Toolkit's `sequences/`) | **open**; needs the anatomy |
+| D11 | render output layout under AYON | the anatomy work directory: `.../_work/aftereffects/renders/<task[_comment]>/v###/` (section 7b) |

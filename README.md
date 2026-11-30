@@ -133,24 +133,23 @@ python -m ts_ae_comp_to_render_queue selftest --ae-version 26.0
 
 `output_paths.py` builds the render paths. The six Toolkit templates per entity type
 (`ae_<entity>_work_mov_render` and so on) differed only in their render root. There are now six
-templates that use `{render_root}`, plus a render root picked by AYON folder type:
+templates that use `{render_root}`, plus a render root picked by AYON folder type. Renders always
+go to the work file's context, next to the AYON work files:
 
-| Toolkit | AYON setting (`output_templates`) | Default |
+| | Setting (`output_templates`) | Default |
 |---|---|---|
-| `@shot_root`, `@sequence_root`, `@asset_root`, `@customentity04_root` + `/_work/aftereffects/renders` | `render_root_profiles` | `{root[work]}/{project[name]}{folder[path]}/_work/aftereffects/renders` |
-| `@project_root` (`artists/{User}`) + `aftereffects/renders` | `project_render_root` | `{root[work]}/{project[name]}/artists/{user[name]}/aftereffects/renders` |
-| `{version}` (3 digits) | | `{version:0>3}` |
-| `{SEQ}` (written as `[####]` for After Effects) | `sequence_frame_token` | `{frame}` = `[####]` |
-| `{name}`, `{version}` read from the project file name | `workfile_regex` | same pattern as before |
+| Render root | `render_root_profiles` | `{root[work]}/{project[name]}{folder[path]}/_work/{app}/renders`, i.e. the anatomy work directory plus `renders` |
+| Render root without a folder | `project_render_root` | `{root[work]}/{project[name]}/artists/{user[name]}/aftereffects/renders` |
+| `{name}` | | the task name, plus the work file's comment when it has one: `comp`, `comp_cleanup` |
+| `{version}` | `workfile_regex` | read from the work file name (3 digits) |
+| `{frame}` | `sequence_frame_token` | `[####]` (After Effects' sequence token) |
 
-Renders always go to the work file's context. The defaults give the same paths as Toolkit only if:
+AYON names work files `{folder[name]}_{task[name]}_v###<_{comment}>.aep` (anatomy `work` template
+`default`). The default `workfile_regex` reads only the version and the comment; a pattern with a
+`name` group (Toolkit style) is still honoured.
 
-- the AYON root is called `work` and points at the projects-a share;
-- AYON project names match the Toolkit project folders;
-- AYON folder paths mirror the disk layout (`/sequences/<seq>/<shot>`, `/assets/<type>/<group>/<asset>`);
-- AYON user names match the `artists/<User>` folders.
-
-Change the templates if any of these differ.
+For a shot comp in `/shots/sq010/sh010`, work file `sh010_comp_v007.aep`, the EXR preset and
+Use Comp Name: `X:/<project>/shots/sq010/sh010/_work/aftereffects/renders/comp/v007/MainComp/exr/MainComp_v007.[####].exr`.
 
 ## Publishing with AYON (in progress)
 

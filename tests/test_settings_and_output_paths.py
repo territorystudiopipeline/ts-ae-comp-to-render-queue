@@ -10,12 +10,14 @@ from ts_ae_comp_to_render_queue import settings as settings_mod
 ROOT = "/mnt/projects-a"
 
 
-def context(folder_path=None, folder_type=None):
+def context(folder_path=None, folder_type=None, task="comp"):
     """AYON-style template data, shaped like ayon_core's get_template_data."""
     data = {
         "root": {"work": ROOT},
         "project": {"name": "ABC_project", "code": "abc"},
         "user": {"name": "jdoe"},
+        "task": {"name": task, "type": "Comp"},
+        "app": "aftereffects",
     }
     if folder_path:
         parents = folder_path.strip("/").split("/")
@@ -106,9 +108,36 @@ class OutputPathTests(unittest.TestCase):
 
     def test_project_context_uses_the_artist_area(self):
         # ae_project_work_*: artists/{User}/aftereffects/renders
-        path = self.build(context(), "mov_prores4444_RGB.aep", workfile="ABC_jd_layout_v012.aep")
+        path = self.build(context(task="layout"), "mov_prores4444_RGB.aep", workfile="ABC_layout_v012.aep")
         self.assertEqual(path, os.path.normpath(
             ROOT + "/ABC_project/artists/jdoe/aftereffects/renders/layout/v012/mov/layout_v012.mov"))
+
+    def test_studio_anatomy_layout(self):
+        # anatomy work template: {root[work]}/{project[name]}/{hierarchy}/{folder[name]}/_work/{app}
+        # with work files named {folder[name]}_{task[name]}_v###<_{comment}>.aep
+        data = context("/shots/sq010/sh010", "Shot")
+        path = self.build(data, "exr_workingSpace_RGBA.aep", use_comp_name=True, workfile="sh010_comp_v007.aep")
+        self.assertEqual(path, os.path.normpath(
+            ROOT + "/ABC_project/shots/sq010/sh010/_work/aftereffects/renders/comp/v007/MainComp/exr/MainComp_v007.[####].exr"))
+        # the work file comment keeps renders of different work files apart
+        path = self.build(data, "mov_x.aep", workfile="sh010_comp_v007_cleanup.aep")
+        self.assertIn(os.path.normpath("/renders/comp_cleanup/v007/mov/comp_cleanup_v007.mov"), path)
+        # task names with an underscore (comp_wip) stay whole
+        path = self.build(context("/shots/sq010/sh010", "Shot", task="comp_wip"), "mov_x.aep",
+                          workfile="sh010_comp_wip_v012.aep")
+        self.assertIn(os.path.normpath("/renders/comp_wip/v012/"), path)
+
+    def test_a_name_group_in_the_pattern_still_wins(self):
+        self.templates["workfile_regex"] = "^(?P<prefix>.*)_(?P<name>.*)_v(?P<version>\\d{3})"
+        path = self.build(context("/sq/sh010", "Shot", task="ignored"), "mov_x.aep", workfile="sh010_cleanup_v003.aep")
+        self.assertIn(os.path.normpath("/renders/cleanup/v003/"), path)
+
+    def test_no_task_and_no_name_is_reported(self):
+        data = context("/sq/sh010", "Shot")
+        del data["task"]
+        with self.assertRaises(output_paths.OutputPathError) as caught:
+            self.build(data, "mov_x.aep")
+        self.assertIn("no task", str(caught.exception))
 
     def test_profiles_pick_by_folder_type(self):
         self.templates["render_root_profiles"] = [
