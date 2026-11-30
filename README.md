@@ -15,6 +15,10 @@ python -m ts_ae_comp_to_render_queue demo
 ```
 
 runs the window on a demo project in memory, without After Effects (needs QtPy and a Qt binding).
+
+![The window on the demo project](docs/images/demo_window.png)
+
+*The demo project, with a dark stand-in style (ts_qt_utils not installed).*
 Inside AYON, the panel button calls `ts_ae_comp_to_render_queue.integrations.ayon.launch.show()`.
 
 ## Rez package
