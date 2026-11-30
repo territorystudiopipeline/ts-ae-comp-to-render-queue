@@ -1,8 +1,8 @@
 """
-Tests for ayon_plugins/publish/collect_ts_render_frame_range.py and python/app/ayon_publish.py.
+Tests for ayon_plugins/publish/collect_render_queue_frame_range.py and services/publish.py.
 
 AYON and pyblish aren't needed: pyblish.api is replaced by a minimal stand-in when it isn't
-installed, and After Effects by fake stubs. Run with:  python -m unittest discover tests
+installed, and After Effects by fake stubs. The plug-in file is loaded by path, as pyblish does.
 """
 import importlib.util
 import json
@@ -31,8 +31,9 @@ except ImportError:
     sys.modules["pyblish"].api = api
     sys.modules["pyblish.api"] = api
 
-plugin = _load("ts_rq_collect_frame_range", "ayon_plugins/publish/collect_ts_render_frame_range.py")
-ayon_publish = _load("ts_rq_ayon_publish", "python/app/ayon_publish.py")
+plugin = _load("ts_rq_collect_frame_range", "ayon_plugins/publish/collect_render_queue_frame_range.py")
+
+from ts_ae_comp_to_render_queue.services import publish as ayon_publish  # noqa: E402
 
 
 class FakeInstance(object):

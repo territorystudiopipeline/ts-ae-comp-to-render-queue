@@ -1,7 +1,7 @@
 # Plan: render queue tool as a rez package, published through AYON
 
-Status: **agreed direction; one decision open (D4)**. Nothing here is built yet except the pieces
-marked *(exists)*, which are on the `AyonConversion` branch and will move into the new layout.
+Status: **agreed; phase 1 (rez package skeleton) done** on the `AyonConversion` branch. Pieces
+marked *(exists)* are built; everything else is still to do.
 
 ## 1. Goals
 
@@ -215,10 +215,9 @@ artist chose the context on purpose.
 **Product names** always include the comp (`{composition}`), as AYON's creator does for
 several comps. Two comps publishing to the same shot then never produce the same product.
 
-**Instances per item (D4, open).** The proposal is one instance per render queue item the tool
-manages, with the "Publish with AYON" tick as the instance's `active` flag. The alternative is
-instances only for ticked items. That gives fewer Publisher rows, but per-item settings for unticked
-items then need another place to live.
+**One instance per item (D4).** Every render queue item the tool manages has an instance, and the
+"Publish with AYON" tick is the instance's `active` flag. The instance is the record of the item's
+settings and publish context, whether or not it's published.
 
 **Methods**
 
@@ -387,7 +386,7 @@ Phases 1–3 don't depend on AYON, so they can start now.
 | D1 | rez package name | `ts_ae_comp_to_render_queue` (the current name; rez doesn't allow hyphens) |
 | D2 | studio addon | `ayon-launch-environment` (owned separately; suggestions only) |
 | D3 | rez environment for After Effects | `ayon-launch-environment` starts After Effects inside a rez resolve |
-| D4 | one instance per managed item (tick = active), or only for ticked items | **open**; proposal: one per item |
+| D4 | one instance per managed item (tick = active), or only for ticked items | one per item |
 | D5 | convert existing AYON `render` instances | no (section 5) |
 | D6 | where renders go | the work file's context; the publish context comes from naming (section 6) |
 | D7 | render pool per project | AYON project attribute, proposed `aeRenderPool` |

@@ -25,14 +25,12 @@ import tempfile
 import threading
 import time
 
-try:
-    import sgtk
+import logging
 
-    logger = sgtk.platform.get_logger(__name__)
-except Exception:  # pragma: no cover - allows the module to be tested without Toolkit
-    import logging
+logger = logging.getLogger(__name__)
 
-    logger = logging.getLogger(__name__)
+# The ExtendScript files shipped with the package (manifest scripts).
+JSX_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jsx")
 
 
 DEFAULT_TIMEOUT = 300

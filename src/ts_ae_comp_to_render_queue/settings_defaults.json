@@ -3,11 +3,11 @@
     "default_last_frame": 1100,
 
     "render_presets": [
-        {"name": "EXR", "path": "{package_root}/hooks/render_presets/exr_workingSpace_RGBA.aep"},
-        {"name": "prores 422", "path": "{package_root}/hooks/render_presets/mov_prores422_RGB.aep"},
-        {"name": "prores 4444", "path": "{package_root}/hooks/render_presets/mov_prores4444_RGB.aep"},
-        {"name": "prores 4444 (+ alpha)", "path": "{package_root}/hooks/render_presets/mov_prores4444_RGBA.aep"},
-        {"name": "png 16bit (+ alpha)", "path": "{package_root}/hooks/render_presets/png_16bit_RGBA.aep"}
+        {"name": "EXR", "path": "{package_root}/presets/exr_workingSpace_RGBA.aep"},
+        {"name": "prores 422", "path": "{package_root}/presets/mov_prores422_RGB.aep"},
+        {"name": "prores 4444", "path": "{package_root}/presets/mov_prores4444_RGB.aep"},
+        {"name": "prores 4444 (+ alpha)", "path": "{package_root}/presets/mov_prores4444_RGBA.aep"},
+        {"name": "png 16bit (+ alpha)", "path": "{package_root}/presets/png_16bit_RGBA.aep"}
     ],
     "render_preset_movie_formats": [
         "vdr", "wav", "dvs", "fb", "omf", "omfi", "stm", "tar", "vpr", "gif", "img", "flc", "flm",

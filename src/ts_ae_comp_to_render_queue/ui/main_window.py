@@ -24,11 +24,11 @@ import traceback
 # by importing QT from sgtk rather than directly, we ensure that
 # the code will be compatible with both PySide and PyQt.
 from sgtk.platform.qt import QtCore, QtGui
-from .ui.dialog import Ui_Dialog, ItemSelectionDialog, ElidedLabel
-from .ui.theme import StatusTag, build_stylesheet
-from . import afterfx
-from . import render_monitor
-from . import deadline_monitor
+from .layout import Ui_Dialog, ItemSelectionDialog, ElidedLabel
+from .theme import StatusTag, build_stylesheet
+from ..host.aftereffects import afterfx
+from ..services import local_render as render_monitor
+from ..services.deadline import monitor as deadline_monitor
 
 # standard toolkit logger
 logger = sgtk.platform.get_logger(__name__)
@@ -1374,7 +1374,7 @@ class AppDialog(QtGui.QWidget):
     # build_manifest_job() gathers everything up front on the GUI thread; run_manifest_job()
     # only writes files and runs AfterFX.com, so it is safe in a worker thread.
     ####################################################################################################
-    JSX_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "jsx"))
+    JSX_DIR = afterfx.JSX_DIR
     PROJECT_MANIFEST_JSX = "generate_manifest_for_all_comps.jsx"
     COMP_MANIFEST_JSX = "generate_manifest_from_comps.jsx"
 

@@ -15,7 +15,7 @@ Templates are Python format strings filled with AYON template data (``{root[work
 ``{project[name]}``, ``{folder[path]}``, ``{user[name]}`` ...) plus ``name``, ``version``, ``ext``,
 ``ae_comp_name`` and ``frame``. ``name`` and ``version`` come from the work file name, as before.
 
-Only :func:`get_ayon_template_data` needs AYON; the rest is plain Python so it can be tested alone.
+Plain Python: the AYON template data comes from integrations/ayon/context.py.
 """
 import os
 import re
@@ -98,7 +98,7 @@ def build_output_path(templates, template_data, preset_path, movie_formats, work
     The render output path (or render scene ``.aep`` path) for one render queue item.
 
     :param dict templates: The ``output_templates`` setting.
-    :param dict template_data: AYON template data for the current context (see get_ayon_template_data).
+    :param dict template_data: AYON template data for the current context (integrations/ayon/context.py).
     :param str preset_path: The output module preset ``.aep``; its file name gives the extension.
     :param list movie_formats: ``render_preset_movie_formats``; other presets render image sequences.
     :param str workfile_name: The After Effects project file name.
@@ -118,17 +118,3 @@ def build_output_path(templates, template_data, preset_path, movie_formats, work
     })
     data["render_root"] = render_root(templates, data)
     return os.path.normpath(_format(templates[key], data, key))
-
-
-def get_ayon_template_data():
-    """
-    AYON template data for the current context, with ``root`` added (as plain strings for
-    this platform). Only works inside an AYON host session.
-    """
-    from ayon_core.pipeline import Anatomy, get_current_project_name
-    from ayon_core.pipeline.context_tools import get_current_context_template_data
-
-    data = get_current_context_template_data()
-    anatomy = Anatomy(get_current_project_name())
-    data["root"] = {name: str(root) for name, root in anatomy.roots.items()}
-    return data

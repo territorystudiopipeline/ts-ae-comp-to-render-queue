@@ -1,27 +1,11 @@
-"""
-Tests for python/app/settings.py and python/app/output_paths.py.
-
-The modules are loaded by file path: importing the ``app`` package would pull in the Toolkit
-dialog. Run with:  python -m unittest discover tests
-"""
-import importlib.util
+"""Tests for settings.py and output_paths.py."""
 import json
 import os
 import tempfile
 import unittest
 
-APP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python", "app")
-
-
-def _load(name):
-    spec = importlib.util.spec_from_file_location("ts_rq_" + name, os.path.join(APP_DIR, name + ".py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-settings_mod = _load("settings")
-output_paths = _load("output_paths")
+from ts_ae_comp_to_render_queue import output_paths
+from ts_ae_comp_to_render_queue import settings as settings_mod
 
 ROOT = "/mnt/projects-a"
 
