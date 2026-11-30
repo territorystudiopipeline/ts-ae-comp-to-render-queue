@@ -12,8 +12,6 @@ comes from FrameCountWorker instead: it counts the frames written since the rend
 the render) on a worker thread, so a slow network share never holds up the window.
 Movies have no frames to count and only show Rendering, then Done.
 """
-import os
-import re
 import time
 
 import sgtk
@@ -21,68 +19,11 @@ from sgtk.platform.qt import QtCore
 
 logger = sgtk.platform.get_logger(__name__)
 
-SEQUENCE_TOKEN = re.compile(r"\[(#+)\]")
-
-# Monitor states for one render queue item
-WAITING = "waiting"      # queued, the render hasn't reached it yet
-RENDERING = "rendering"
-DONE = "done"
-STOPPED = "stopped"      # stopped by the user
-FAILED = "failed"        # stopped by an error
-NOT_RENDERED = "not_rendered"  # still queued when the render ended
-FINAL_STATES = (DONE, STOPPED, FAILED, NOT_RENDERED)
-
-
-def sequence_pattern(path):
-    """
-        (folder, compiled regex) for an image sequence output path such as
-        "C:/renders/shot_[####].exr", or None for a single-file (movie) output.
-    """
-    if not path:
-        return None
-    folder, name = os.path.split(path)
-    match = SEQUENCE_TOKEN.search(name)
-    if not match:
-        return None
-    pattern = re.compile("^%s\\d{%d,}%s$" % (
-        re.escape(name[:match.start()]), len(match.group(1)), re.escape(name[match.end():])), re.IGNORECASE)
-    return folder, pattern
-
-
-def list_sequence(path):
-    """
-        {file name: modification time} for the frames of a sequence output path on disk.
-        Empty when the folder doesn't exist yet; None for a movie path.
-    """
-    parsed = sequence_pattern(path)
-    if parsed is None:
-        return None
-    folder, pattern = parsed
-    frames = {}
-    try:
-        for entry in os.scandir(folder):
-            if pattern.match(entry.name):
-                try:
-                    frames[entry.name] = entry.stat().st_mtime
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    return frames
-
-
-def count_written_frames(path, baseline):
-    """
-        Frames of a sequence written since `baseline` (a list_sequence() result) was taken:
-        new files, and existing files whose modification time changed (re-rendering over an
-        existing version). Compares file server times with file server times, so clock
-        differences between this machine and the server don't matter.
-    """
-    current = list_sequence(path)
-    if current is None:
-        return None
-    baseline = baseline or {}
-    return sum(1 for name, mtime in current.items() if baseline.get(name) != mtime)
+# Shared with the Qt-free follower (services/render_follower.py), which replaces this module in
+# plan phase 3.
+from .frames import count_written_frames, format_seconds, list_sequence, sequence_pattern  # noqa: E402,F401
+from .render_follower import (DONE, FAILED, FINAL_STATES, NOT_RENDERED, RENDERING,  # noqa: E402,F401
+                              STOPPED, WAITING)
 
 
 class FrameCountWorker(QtCore.QObject):
@@ -351,14 +292,3 @@ class LocalRenderMonitor(QtCore.QObject):
         self.progress.emit(key, frames, entry.get("expected") or 0)
         if entry["state"] in (RENDERING, DONE, STOPPED, FAILED):
             self.item_changed.emit(key, entry["state"], self.describe(entry))
-
-
-def format_seconds(seconds):
-    seconds = int(round(seconds))
-    if seconds < 60:
-        return "%ds" % seconds
-    minutes, seconds = divmod(seconds, 60)
-    if minutes < 60:
-        return "%dm %02ds" % (minutes, seconds)
-    hours, minutes = divmod(minutes, 60)
-    return "%dh %02dm" % (hours, minutes)

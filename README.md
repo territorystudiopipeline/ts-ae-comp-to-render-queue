@@ -29,15 +29,18 @@ package.py, CMakeLists.txt     rez package and RezBuild install
 src/ts_ae_comp_to_render_queue/
   settings.py                  settings (+ settings_defaults.json)
   output_paths.py              render output paths from templates
-  host/aftereffects/           AfterFX.com runner (afterfx.py) and the manifest JSX
-  services/                    local render monitor, Deadline job monitor, publish planning
+  host/base.py                 the host contract: snapshot, render status, batches of operations
+  host/memory.py               in-memory host (tests, demo, UI work without After Effects)
+  host/aftereffects/           the After Effects host, its JSX library and the transports
+  services/                    render follower, frame counting, Deadline job monitor, publish planning
+  testing/demo_project.py      a demo project (sequence work file with shot comps)
   integrations/ayon/           the only code that imports AYON (template data, render instances)
   ui/                          the window (main_window.py, layout.py, theme, icons)
 presets/                       output module presets (.aep)
 ayon_plugins/publish/          AYON publish plug-ins (frame range from the render queue item)
 resources/                     Qt Designer source for the window (not installed)
 docs/AYON_REZ_PLAN.md          the plan for v2
-tests/                         pytest
+tests/                         pytest; ae_mock/ is a mock After Effects for the JSX
 ```
 
 Run the tests with `python -m pytest`. `tests/test_architecture.py` checks the layering:
@@ -48,6 +51,32 @@ Run the tests with `python -m pytest`. `tests/test_architecture.py` checks the l
 
 The modules that still use Toolkit are listed in `LEGACY_TOOLKIT` in that file. The list can only
 shrink.
+
+## After Effects host
+
+Everything that touches After Effects goes through a host (`host/base.py`). Services and the
+window only exchange plain data with it:
+
+- `snapshot()` returns the project and the render queue;
+- `render_status()` is a cheap poll while rendering;
+- `execute(ops)` runs a batch of operations as one undo group, with dialogs suppressed.
+
+Render queue items are addressed by **locator** (`{"index", "compId"}`), never by live After
+Effects objects. A locator still finds its item after others were removed, as long as the comp is
+in the queue once.
+
+`host/aftereffects/` runs one ES3 library, `jsx/render_queue_ae.jsx`, through a bootstrap that
+passes the request in and the JSON answer out (`afterfx.py`). There are two transports:
+
+| Transport | How | Used |
+|---|---|---|
+| `AyonStubTransport` | AYON's After Effects panel (`stub.run_jsx_file`) | inside AYON |
+| `AfterFXComTransport` | `AfterFX.com -ro` | without the AYON panel; the manifest scripts |
+
+Tests run the real bootstrap and library under Duktape against `tests/ae_mock`, a mock After
+Effects. Its state is the in-memory host's format, and `tests/test_host_contract.py` runs the same
+tests on both hosts. `tests/test_jsx.py` also checks the library stays ES3 (fully with `esprima`
+installed) and runs `AfterFX.com` end to end with a fake executable. The JSX tests need `dukpy`.
 
 ## Settings
 
@@ -133,7 +162,7 @@ The window uses the studio `ts_qt_utils` package: `StyleLoader` (dark theme) plu
   Rows that finish while the window is open stay visible.
 - Right-click a finished row to **Re-queue** it (After Effects duplicates it as a queued copy)
   or **Open Output Folder**.
-- **Render Locally** follows the render live (`services/local_render.py`): Waiting, then
+- **Render Locally** follows the render live (`services/local_render.py`; `services/render_follower.py` replaces it in phase 3): Waiting, then
   Rendering with frame progress for image sequences, then Done / Failed / Stopped with the time
   taken. The window is locked until the render ends; closing it just stops following (After
   Effects keeps rendering). Opening or refreshing the window during a render follows it too.

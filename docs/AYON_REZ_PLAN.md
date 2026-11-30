@@ -1,6 +1,6 @@
 # Plan: render queue tool as a rez package, published through AYON
 
-Status: **agreed; phase 1 (rez package skeleton) done** on the `AyonConversion` branch. Pieces
+Status: **agreed; phases 1 (rez package) and 2 (After Effects host) done** on the `AyonConversion` branch. Pieces
 marked *(exists)* are built; everything else is still to do.
 
 ## 1. Goals
@@ -357,7 +357,7 @@ and the other defaults stay per project. Output paths are unchanged, so nothing 
 |---|---|---|
 | 0. Spikes | S1, S3, S4 (section 10); D4 | results recorded here |
 | 1. Rez package skeleton | layout, `package.py`, CMake, existing modules moved, SGTK files removed, tests run | `rez build` works and the tests pass in a rez environment |
-| 2. After Effects host | JSX library, both transports, mock tests, local render monitor on the new host | queue snapshot, apply and render work in After Effects through `AfterFX.com` |
+| 2. After Effects host *(done, except the check in a real After Effects)* | JSX library, both transports, mock tests, local render monitor on the new host | queue snapshot, apply and render work in After Effects through `AfterFX.com` |
 | 3. Services and UI port | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end against After Effects outside AYON |
 | 4. AYON integration | creator, naming rules, context picker, publish plug-ins, render pool attribute, `launch.show()` | the creator works from the Publisher with the Script Editor as the launcher |
 | 5. Entry point | fork (panel, `enabled`, creator paths if needed); package added to the After Effects request in `ayon-launch-environment` (by its owners) | button opens the tool in a test bundle; version switching works |
@@ -370,7 +370,7 @@ Phases 1–3 don't depend on AYON, so they can start now.
 
 | | Risk | Spike / mitigation |
 |---|---|---|
-| S1 | `stub.run_jsx_file` from the Qt main thread: does it block the window during long batches, and can `renderAsync` with polling work through it? | Measure with a 50-item apply and a local render. If it blocks, run the call on a worker thread with the same local event loop the AfterFX.com runner uses. |
+| S1 | `stub.run_jsx_file` from the Qt main thread: does it block the window during long batches, and can `renderAsync` with polling work through it? The Toolkit bridge measured ~4 ms per status query during a render (also through the CEP panel). Also check whether `AfterFX.com -ro` scripts run at all while After Effects renders. | Measure with a 50-item apply and a local render. If it blocks, run the call on a worker thread with the same local event loop the AfterFX.com runner uses. |
 | S3 | Does a `.zxp` signed by the studio install and load on locked-down machines? | Build and sign once, install through the existing hook on a test machine. |
 | S4 | `CreateContext` created from the window while the Publisher is open: stale instances? | The window refreshes its own context before each change; the Publisher needs Refresh. Document it, or emit an event the Publisher listens to. |
 | R3 | `QtPy` from rez shadowing AYON's `qtpy` (rez paths come first on `PYTHONPATH`) | Weak requirement (`~QtPy`) not requested in the After Effects resolve; `ensure_binding()` at launch. Worth checking with `ayon-launch-environment`'s owners. |
