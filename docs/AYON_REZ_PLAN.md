@@ -325,6 +325,52 @@ and the other defaults stay per project. Output paths are unchanged, so nothing 
 | **Render pool per project** (was ShotGrid `sg_ae_render_pool`) | **AYON project attribute** (D7), proposed name `aeRenderPool` (scope: project, type: string). An AYON admin creates it in the server's attribute settings. | read with `ayon_api.get_project(name)["attrib"]`; when it isn't set, the settings default is used |
 | Per-user UI state (column widths, last Deadline choices) | QSettings, as now | unchanged |
 
+## 7a. What the studio `core` settings tell us
+
+From the studio's `core` settings (shared in the session):
+
+**Versioning.** `CollectAnatomyInstanceData.follow_workfile_version` is **off**, so each product
+gets its own next version, not the work file's. Risk R5 (two work files publishing the same
+version to one shot) doesn't apply. `CollectSceneVersion` includes `aftereffects`, so work file
+names must still carry a version (AYON's render collector refuses otherwise), and `ValidateVersion`
+is on for After Effects.
+
+**Render product types.** All are base type `render`, except one:
+
+| Product type | Product name template | Task types | Notes |
+|---|---|---|---|
+| `render` (default) | `{product[type]}{Task[name]}{Variant}<_{Aov}>` | any | Art tasks in After Effects: `{product[type]}{Task[name]}{Composition}{Variant}` |
+| `comp` | `O_{folder[name]}_comp` | Comp | no variant or comp name: one per folder |
+| `precomp` | `PRC_{folder[name]}_{variant}` | Comp, OnSetGraphics, ScreenGraphics | |
+| `retime` | `IR_{folder[name]}_{variant}` | Comp | |
+| `slapcomp` | `SLAP_{folder[name]}_slap` | Comp, OnSetGraphics, ScreenGraphics | one per folder |
+| `graphics` | `GFX_{Composition}_` | any | |
+| `element` | `E_{folder[name]}_{variant}` | Comp | base type **`prerender`** |
+
+Consequences for the creator:
+
+- Each item needs a **product type** (and a variant), so the window gets a product type column.
+  `{folder[name]}` is the instance's folder, so these names follow the publish context (section 6):
+  a shot comp rendered from a sequence work file publishes as `O_sh010_comp` on the shot.
+- `comp` and `slapcomp` names have no variant or comp name, so two items with the same type and
+  folder would publish the same product. A validator (and the window) must refuse that.
+- AYON's After Effects render collector only collects base type `render`. `element` (`prerender`)
+  isn't handled by the After Effects publish plug-ins at all, so it's out of scope unless we add a
+  collector for it (decision D9).
+- Product names come from AYON (`Creator.get_product_name` with these profiles), never built by
+  the tool, so changing the templates in AYON settings is enough.
+- `product_types_smart_select` maps the task name `comp_wip` to `comp`: the window's default
+  product type can follow the same table.
+
+**Publishing.** Render, review and prerender products use the publish template named `render`
+(`template_name_profiles`). `ExtractReview` makes a PNG (single frame) and an H.264 MP4 for the
+`render` family, so items marked for review get reviewables with no extra settings.
+
+**Disk layout.** The project folder structure has `shots/`, `assets/{characters,locations}`,
+`editorial/`, `resources/` and `prod/` at the project root, not Toolkit's `sequences/`. So the
+render paths almost certainly need new templates (risk R6): they depend on the anatomy templates
+and folder paths, which aren't in `core` (still needed).
+
 ## 8. Testing
 
 - **Unit tests (pytest, no After Effects):**
@@ -375,7 +421,7 @@ Phases 1–3 don't depend on AYON, so they can start now.
 | S4 | `CreateContext` created from the window while the Publisher is open: stale instances? | The window refreshes its own context before each change; the Publisher needs Refresh. Document it, or emit an event the Publisher listens to. |
 | R3 | `QtPy` from rez shadowing AYON's `qtpy` (rez paths come first on `PYTHONPATH`) | Weak requirement (`~QtPy`) not requested in the After Effects resolve; `ensure_binding()` at launch. Worth checking with `ayon-launch-environment`'s owners. |
 | R4 | AYON After Effects collection re-queues Done items (`getRenderInfo`) | Read the time span before (exists); the window treats re-queued copies as the same item (match by comp and output path). |
-| R5 | Product version clashes when several work files publish to one shot | Test with the studio's versioning settings in phase 4; if needed, publish the next version instead of the work file version for shot contexts. |
+| R5 | Product version clashes when several work files publish to one shot | **Resolved:** `follow_workfile_version` is off in the studio settings, so each product takes its own next version. |
 | R6 | AYON folder paths don't mirror the disk layout the templates assume | Confirm before phase 4 (see the README's mapping assumptions). |
 | R7 | Comp naming isn't consistent enough for the rules | The rules are settings; unmatched comps are flagged, not guessed; the picker covers the rest. |
 
@@ -391,3 +437,6 @@ Phases 1–3 don't depend on AYON, so they can start now.
 | D6 | where renders go | the work file's context; the publish context comes from naming (section 6) |
 | D7 | render pool per project | AYON project attribute, proposed `aeRenderPool` |
 | D8 | Toolkit launcher in v2 | removed; Toolkit projects stay on `v1.4.x` |
+| D9 | support `element` (base type `prerender`) from this tool | **open**; AYON's After Effects plug-ins only collect `render` |
+| D10 | two items publishing the same product (e.g. two `comp` items on one shot) | **open**; proposal: refuse in the window and in a validator |
+| D11 | render output layout under AYON (`shots/` vs Toolkit's `sequences/`) | **open**; needs the anatomy |
