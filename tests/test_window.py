@@ -181,3 +181,104 @@ def test_requeue_and_clear_finished(window):
     window.clear_render_queue_items()
     assert [name for name, status, _ in rows(window) if status == "done"] == []
     assert window.boxes[-1][1] == "Clear Render Queue Items"
+
+
+# ---------------------------------------------------------------- publishing (AYON, fake publisher)
+
+def publish_cells(win, row):
+    table = win.ui.compTableWidget
+    return (table.item(row, win.COL_PUBLISH).checkState() == QtCore.Qt.Checked,
+            table.cellWidget(row, win.COL_PRODUCT).currentData(),
+            table.cellWidget(row, win.COL_VARIANT).text(),
+            table.cellWidget(row, win.COL_CONTEXT).text(),
+            table.cellWidget(row, win.COL_TASK).currentText())
+
+
+def test_publish_columns_show_where_each_comp_publishes(window):
+    shot = row_of(window, "sq010_sh010_comp")
+    titles = row_of(window, "sq010_titles")
+    assert publish_cells(window, shot) == (False, "graphics", "Main", "sq010_sh010", "comp")
+    assert publish_cells(window, titles)[3:] == ("sq010", "comp")          # the sequence
+    tasks = window.ui.compTableWidget.cellWidget(shot, window.COL_TASK)
+    assert [tasks.itemText(i) for i in range(tasks.count())] == ["comp", "comp_wip", "gfx"]
+    assert not window.ui.compTableWidget.isColumnHidden(window.COL_PUBLISH)
+
+
+def test_apply_sets_up_publishing(window):
+    table = window.ui.compTableWidget
+    shot = row_of(window, "sq010_sh010_comp")
+    table.item(shot, window.COL_PUBLISH).setCheckState(QtCore.Qt.Checked)
+    window.apply_to_render_queue_items()
+    instance = window.session.publisher.instances[101]
+    assert (instance["productName"], instance["folderPath"], instance["task"], instance["active"]) == (
+        "GFX_sq010_sh010_comp_", "/shots/sq010/sq010_sh010", "comp", True)
+    assert window.row_status(shot) == "ready"
+    status_tip = window.ui.compTableWidget.cellWidget(shot, 1).toolTip()
+    assert "Publishes as GFX_sq010_sh010_comp_ to /shots/sq010/sq010_sh010 / comp" in status_tip
+    # unticked rows get an instance too, inactive
+    assert window.session.publisher.instances[103]["active"] is False
+
+
+def test_picked_context_and_task(window):
+    table = window.ui.compTableWidget
+    shot = row_of(window, "sq010_sh010_comp")
+    window.set_row_context(shot, "/assets/characters/heroA", "model")
+    assert publish_cells(window, shot)[3:] == ("heroA", "model")
+    table.cellWidget(shot, window.COL_TASK).setCurrentText("comp")
+    titles = row_of(window, "sq010_titles")
+    table.cellWidget(titles, window.COL_TASK).setCurrentText("comp")   # unchanged: nothing picked
+    window.apply_to_render_queue_items()
+    instances = window.session.publisher.instances
+    assert (instances[101]["folderPath"], instances[101]["task"], instances[101]["contextSource"]) == (
+        "/assets/characters/heroA", "comp", "picked")
+    assert instances[103]["contextSource"] == "naming"
+
+
+def test_two_slapcomps_on_one_shot_are_flagged(window):
+    table = window.ui.compTableWidget
+    window.session.host.state["items"][1]["name"] = "sq010_sh010_slap_b"   # comp 102 also names the shot
+    window.create_table_entries()
+    rows = [row_of(window, "sq010_sh010_comp"), row_of(window, "sq010_sh010_slap_b")]
+    for row in rows:
+        table.item(row, window.COL_PUBLISH).setCheckState(QtCore.Qt.Checked)
+        table.cellWidget(row, window.COL_PRODUCT).setCurrentIndex(
+            table.cellWidget(row, window.COL_PRODUCT).findData("slapcomp"))
+    window.apply_to_render_queue_items()
+    assert [window.row_status(r) for r in rows] == ["warning", "warning"]
+    assert "SLAP_sq010_sh010_slap" in window.ui.compTableWidget.cellWidget(rows[0], 1).toolTip()
+
+
+def test_removing_a_row_removes_its_instance(window):
+    window.apply_to_render_queue_items()
+    assert 103 in window.session.publisher.instances
+    window._remove_rows([row_of(window, "sq010_titles")])
+    assert 103 not in window.session.publisher.instances
+
+
+def test_without_ayon_the_publish_columns_are_hidden(app, tmp_path, monkeypatch):
+    session = demo_session()
+    session.publisher = None
+    monkeypatch.setattr(AppDialog, "get_deadline_command", staticmethod(lambda: "/no/deadlinecommand"))
+    for fmt in (QtCore.QSettings.NativeFormat, QtCore.QSettings.IniFormat):
+        QtCore.QSettings.setPath(fmt, QtCore.QSettings.UserScope, str(tmp_path / "qsettings"))
+    win = AppDialog(session)
+    try:
+        assert all(win.ui.compTableWidget.isColumnHidden(c) for c in win.PUBLISH_COLUMNS)
+        assert "publish" not in win.row_settings(0)
+    finally:
+        wait_until(lambda: not win.is_busy())
+        win.close()
+
+
+def test_context_picker(app):
+    from ts_ae_comp_to_render_queue.ui.context_picker import ContextPicker
+    picker = ContextPicker(demo_session(), "/shots/sq010/sq010_sh010", "comp_wip")
+    assert picker.selected() == ("/shots/sq010/sq010_sh010", "comp_wip")
+    picker.search.setText("hero")
+    picker.refresh_folders()
+    assert [picker.folders.item(i).text() for i in range(picker.folders.count())] == [
+        "/assets/characters/heroA", "/assets/master/heroA_master"]
+    picker.folders.setCurrentRow(1)
+    assert picker.selected() == ("/assets/master/heroA_master", "comp")
+    assert picker.ok_button.isEnabled()
+    picker.deleteLater()

@@ -18,10 +18,12 @@ from qtpy import QtCore, QtGui, QtWidgets
 
 from ..host import base
 from ..services import frame_ranges
+from ..services import naming
 from ..services.render_follower import RenderFollower
 from ..services.session import SessionError
 from . import deadline_monitor
 from . import render_monitor
+from .context_picker import ContextPicker
 from .layout import Ui_Dialog, ItemSelectionDialog, ElidedLabel
 from .theme import StatusTag, build_stylesheet
 
@@ -40,6 +42,10 @@ class AppDialog(QtWidgets.QWidget):
     WORK_AREA_TEXT = frame_ranges.LABELS[frame_ranges.WORK_AREA]
     SINGLE_FRAME_TEXT = frame_ranges.LABELS[frame_ranges.SINGLE]
     MODES_BY_LABEL = dict((label, mode) for mode, label in frame_ranges.LABELS.items())
+    # Publishing columns (after Include)
+    COL_PUBLISH, COL_PRODUCT, COL_VARIANT, COL_CONTEXT, COL_TASK = 7, 8, 9, 10, 11
+    PUBLISH_COLUMNS = (7, 8, 9, 10, 11)
+    WIDGET_COLUMNS = (2, 3, 4, 8, 9, 10, 11)
 
     def __init__(self, session, parent=None):
         """
@@ -67,6 +73,10 @@ class AppDialog(QtWidgets.QWidget):
 
         # Rows: row key -> the item's latest snapshot (see row_item / row_locator)
         self._items_by_key = {}
+        # Publishing: row key -> {"folder_path", "task", "source", "message"}; comp id -> instance values
+        self._row_contexts = {}
+        self._instance_state = {}
+        self._folder_tasks = {}
 
         # Background work tracking (see is_busy / closeEvent)
         self._busy_count = 0
@@ -177,6 +187,16 @@ class AppDialog(QtWidgets.QWidget):
         self.ui.compTableWidget.setRowCount(0)
         self.ui.compTableWidget.clearSpans()
         self._items_by_key = {}
+        self._row_contexts = {}
+        self._folder_tasks = {}
+        for column in self.PUBLISH_COLUMNS:
+            self.ui.compTableWidget.setColumnHidden(column, not self.session.can_publish)
+        if self.session.can_publish:
+            try:
+                self._instance_state = self.session.instance_state()
+            except Exception as e:
+                logger.warning("Could not read the AYON publish instances: %s", e)
+                self._instance_state = {}
 
         try:
             snapshot = self.session.refresh()
@@ -244,7 +264,7 @@ class AppDialog(QtWidgets.QWidget):
         frame_mode = table.cellWidget(row, 3)
         frame_text = table.cellWidget(row, 2)
         preset = table.cellWidget(row, 4)
-        return {
+        settings = {
             "key": self.row_key(row),
             "item": self.row_locator(row),
             "include": include is not None and include.checkState() == QtCore.Qt.Checked,
@@ -253,6 +273,9 @@ class AppDialog(QtWidgets.QWidget):
             "frame_text": frame_text.text() if isinstance(frame_text, QtWidgets.QLineEdit) else "",
             "use_comp_name": use_comp_name is not None and use_comp_name.checkState() == QtCore.Qt.Checked,
         }
+        if self.session.can_publish:
+            settings.update(self.row_publish_settings(row))
+        return settings
 
     def active_rows(self):
         """The editable rows' settings, in table order."""
@@ -338,6 +361,9 @@ class AppDialog(QtWidgets.QWidget):
         includeCheckBox.setToolTip("Include this item in the render queue")
         self.ui.compTableWidget.setItem(rowPosition, 6, includeCheckBox)
 
+        if self.session.can_publish:
+            self._add_publish_cells(rowPosition, item)
+
     ####################################################################################################
     # Finished rows and the Show finished filter
     ####################################################################################################
@@ -403,6 +429,7 @@ class AppDialog(QtWidgets.QWidget):
         self._make_row_read_only(row, outputs)
         status, title = self.finished_status_for(item_status)
         self.set_row_status(row, status, "", self._finished_tooltip(title, outputs), title=title)
+        self._show_finished_publish_info(row, item)
 
     def mark_row_finished(self, row, status, message, title=None, outputs=None):
         """
@@ -959,6 +986,20 @@ class AppDialog(QtWidgets.QWidget):
                     include = self.ui.compTableWidget.item(row, 6)
                     if include is not None:
                         include.setCheckState(QtCore.Qt.Unchecked)
+            published = self.sync_publish_rows(rows)
+            for key, result in (published or {}).items():
+                row = self.row_for_key(key)
+                if row < 0:
+                    continue
+                if result.get("error"):
+                    if self.row_status(row) != "error":
+                        self.set_row_status(row, "warning", "Publish: %s" % result["error"][:50],
+                                            "Not set up for publishing: %s" % result["error"])
+                elif self.row_publish_settings(row)["publish"] and self.row_status(row) == "ready":
+                    self.set_row_status(row, "ready", result["productName"] or "Template applied",
+                                        "Template Applied | Ready to Render\nPublishes as %s to %s / %s"
+                                        % (result["productName"], self._row_contexts[key]["folder_path"],
+                                           self._row_contexts[key]["task"]))
             logger.debug("Applied %d of %d rows in %.1fs", applied, len(included), time.time() - start_time)
             return applied > 0
         finally:
@@ -1143,7 +1184,7 @@ class AppDialog(QtWidgets.QWidget):
     ####################################################################################################
     # Look: ts_qt_utils theme, status cells, summary tags, empty state, saved UI state
     ####################################################################################################
-    UI_SETTINGS = ("Territory", "AERenderQueueUI")
+    UI_SETTINGS = ("Territory", "AERenderQueueUI2")  # 2: the publish columns (an old layout can't be restored)
 
     # Summary tags in the header, left to right. Core tags are always shown (greyed at zero) so
     # nothing moves as counts change; the occasional ones sit on the left and only appear when
@@ -1660,7 +1701,7 @@ class AppDialog(QtWidgets.QWidget):
         """
         table = self.ui.compTableWidget
         for row in range(table.rowCount()):
-            for col in (2, 3, 4):
+            for col in self.WIDGET_COLUMNS:
                 if table.cellWidget(row, col) is widget:
                     return row
         return -1
@@ -1725,8 +1766,8 @@ class AppDialog(QtWidgets.QWidget):
 
         col = item.column()
         # TODO: Make Sure to check this each time the columns change
-        # Checkbox columns are QTableWidgetItem-based (5, 6)
-        if col not in (5, 6):
+        # Checkbox columns are QTableWidgetItem-based (5, 6, 7)
+        if col not in (5, 6, self.COL_PUBLISH):
             return
 
         state = item.checkState()
@@ -1883,6 +1924,197 @@ class AppDialog(QtWidgets.QWidget):
                 # Set the include checkbox
                 include = self.ui.compTableWidget.item(row.row(), 6)
                 include.setCheckState(current_include)
+
+    ####################################################################################################
+    # Publishing (AYON): product type, variant, Publish tick and the context each item publishes to
+    ####################################################################################################
+    def _add_publish_cells(self, row, item):
+        """Publish, Product Type, Variant, Publish To and Task for an editable row."""
+        table = self.ui.compTableWidget
+        key = self.row_key(row)
+        state = self._instance_state.get(item["compId"]) or {}
+
+        # Where it publishes: the instance's picked context, or the comp name's (naming rules)
+        if state and state.get("contextSource") == naming.PICKED:
+            context = naming.PublishContext(state.get("folderPath"), state.get("task"), naming.PICKED, "")
+        else:
+            try:
+                context = self.session.publish_context(item)
+            except Exception as e:
+                logger.warning("Could not work out where %s publishes to: %s", item["comp"]["name"], e)
+                context = naming.PublishContext(None, None, naming.WORKFILE, str(e))
+        self._row_contexts[key] = {"folder_path": context.folder_path, "task": context.task,
+                                   "source": context.source, "message": context.message}
+
+        publish = QtWidgets.QTableWidgetItem()
+        active = state["active"] if state else self.session.default_publish()
+        publish.setCheckState(QtCore.Qt.Checked if active else QtCore.Qt.Unchecked)
+        publish.setToolTip("Publish this item with the AYON Publisher (its rendered frames)")
+        table.setItem(row, self.COL_PUBLISH, publish)
+
+        product = QtWidgets.QComboBox()
+        product.setFocusPolicy(QtCore.Qt.StrongFocus)
+        product.installEventFilter(self)
+        product.setToolTip("The product type to publish as")
+        for product_type, label in self.session.product_types():
+            product.addItem(label, product_type)
+        index = product.findData(state.get("productType")) if state else -1
+        product.setCurrentIndex(max(index, 0))
+        table.setCellWidget(row, self.COL_PRODUCT, product)
+        product.currentTextChanged.connect(
+            lambda text, w=product, c=self.COL_PRODUCT: self._on_combo_changed_propagate(w, text, c))
+
+        variant = QtWidgets.QLineEdit(state.get("variant") or "Main")
+        variant.setToolTip("The variant (used by product names that have one)")
+        table.setCellWidget(row, self.COL_VARIANT, variant)
+        variant.textEdited.connect(lambda text, w=variant, c=self.COL_VARIANT: self._on_line_edit_edited(w, text, c))
+
+        target = QtWidgets.QPushButton()
+        target.setFlat(True)
+        target.setStyleSheet("text-align: left; padding-left: 6px;")
+        target.clicked.connect(lambda *_, k=key: self.pick_publish_context(self.row_for_key(k)))
+        table.setCellWidget(row, self.COL_CONTEXT, target)
+
+        task = QtWidgets.QComboBox()
+        task.setFocusPolicy(QtCore.Qt.StrongFocus)
+        task.installEventFilter(self)
+        task.setToolTip("The task the item publishes to")
+        table.setCellWidget(row, self.COL_TASK, task)
+        self._show_row_context(row)
+        task.currentTextChanged.connect(lambda text, k=key: self._on_task_changed(k, text))
+        task.currentTextChanged.connect(
+            lambda text, w=task, c=self.COL_TASK: self._on_combo_changed_propagate(w, text, c))
+
+    def tasks_for(self, folder_path):
+        if not folder_path:
+            return []
+        if folder_path not in self._folder_tasks:
+            try:
+                self._folder_tasks[folder_path] = self.session.folder_tasks(folder_path)
+            except Exception as e:
+                logger.warning("Could not list the tasks of %s: %s", folder_path, e)
+                self._folder_tasks[folder_path] = []
+        return self._folder_tasks[folder_path]
+
+    def _show_row_context(self, row):
+        """Show a row's context in its Publish To and Task cells."""
+        table = self.ui.compTableWidget
+        key = self.row_key(row)
+        context = self._row_contexts.get(key) or {}
+        folder_path = context.get("folder_path")
+        target = table.cellWidget(row, self.COL_CONTEXT)
+        if isinstance(target, QtWidgets.QPushButton):
+            name = folder_path.rsplit("/", 1)[-1] if folder_path else "Pick…"
+            source = {naming.NAMING: "from the comp name", naming.PICKED: "picked",
+                      naming.WORKFILE: "the work file's"}.get(context.get("source"), "")
+            target.setText(("⚠ " if context.get("message") else "") + name)
+            target.setToolTip("%s\n%s%s\nClick to publish somewhere else" % (
+                folder_path or "No folder", source, ("\n" + context["message"]) if context.get("message") else ""))
+        task = table.cellWidget(row, self.COL_TASK)
+        if isinstance(task, QtWidgets.QComboBox):
+            was_blocked = task.blockSignals(True)
+            try:
+                task.clear()
+                tasks = self.tasks_for(folder_path)
+                task.addItems(tasks)
+                if context.get("task") in tasks:
+                    task.setCurrentText(context["task"])
+                else:
+                    task.setCurrentIndex(-1)
+                    if hasattr(task, "setPlaceholderText"):  # Qt 5.15+
+                        task.setPlaceholderText("Pick a task")
+            finally:
+                task.blockSignals(was_blocked)
+
+    def _on_task_changed(self, key, task):
+        context = self._row_contexts.get(key)
+        if context is None or not task or task == context.get("task"):
+            return
+        context.update(task=task, source=naming.PICKED, message="")
+        self._show_row_context(self.row_for_key(key))
+
+    def set_row_context(self, row, folder_path, task):
+        """Publish a row to a picked folder and task."""
+        key = self.row_key(row)
+        if key is None or self.is_row_finished(row):
+            return
+        self._row_contexts[key] = {"folder_path": folder_path, "task": task, "source": naming.PICKED, "message": ""}
+        self._show_row_context(row)
+
+    def pick_publish_context(self, row):
+        """Pick where the row (and the other selected rows) publish to."""
+        if row < 0:
+            return
+        context = self._row_contexts.get(self.row_key(row)) or {}
+        picker = ContextPicker(self.session, context.get("folder_path"), context.get("task"),
+                               parent=self.dialog_parent())
+        self.style_popup(picker)
+        picker.setWindowModality(QtCore.Qt.WindowModal)
+        try:
+            if picker.exec_() != QtWidgets.QDialog.Accepted:
+                return
+            folder_path, task = picker.selected()
+        finally:
+            picker.deleteLater()
+        rows = [r for r in self._get_selected_rows() if not self.is_row_finished(r)]
+        for target in (rows if row in rows else [row]):
+            self.set_row_context(target, folder_path, task)
+
+    def row_publish_settings(self, row):
+        """A row's publishing settings, for the session (services/publish.instance_spec)."""
+        table = self.ui.compTableWidget
+        publish = table.item(row, self.COL_PUBLISH)
+        product = table.cellWidget(row, self.COL_PRODUCT)
+        variant = table.cellWidget(row, self.COL_VARIANT)
+        context = self._row_contexts.get(self.row_key(row)) or {}
+        return {
+            "publish": publish is not None and publish.checkState() == QtCore.Qt.Checked,
+            "product_type": product.currentData() if isinstance(product, QtWidgets.QComboBox) else None,
+            "variant": variant.text() if isinstance(variant, QtWidgets.QLineEdit) else "",
+            "folder_path": context.get("folder_path"),
+            "task": context.get("task"),
+            "context_source": context.get("source"),
+        }
+
+    def sync_publish_rows(self, rows):
+        """
+            Bring the rows' AYON instances in line with the table. Returns {row key: result}, or
+            None when publishing isn't available or failed as a whole.
+        """
+        if not self.session.can_publish or not rows:
+            return None
+        try:
+            results = self.session.sync_publish(rows)
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            self.show_hint("Could not update the AYON publish instances: %s" % e, ms=30000)
+            return None
+        for key, result in results.items():
+            context = result.get("context")
+            if context is not None and key in self._row_contexts:
+                self._row_contexts[key].update(folder_path=context.folder_path, task=context.task,
+                                               source=context.source, message=context.message)
+                self._show_row_context(self.row_for_key(key))
+        return results
+
+    def _show_finished_publish_info(self, row, item):
+        """On a finished row, show what it publishes as (from its AYON instance)."""
+        state = self._instance_state.get(item["compId"]) if self.session.can_publish else None
+        if not state:
+            return
+        table = self.ui.compTableWidget
+        cells = ((self.COL_PUBLISH, "✓" if state.get("active") else ""),
+                 (self.COL_PRODUCT, state.get("productType") or ""), (self.COL_VARIANT, state.get("variant") or ""),
+                 (self.COL_CONTEXT, (state.get("folderPath") or "").rsplit("/", 1)[-1]),
+                 (self.COL_TASK, state.get("task") or ""))
+        for column, text in cells:
+            cell = QtWidgets.QTableWidgetItem(text)
+            cell.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+            cell.setForeground(QtGui.QBrush(QtGui.QColor(self.FINISHED_TEXT_COLOUR)))
+            cell.setToolTip("Publishes as %s to %s / %s" % (state.get("productName"), state.get("folderPath"),
+                                                             state.get("task")))
+            table.setItem(row, column, cell)
+
 
     ####################################################################################################
     # Context Manager

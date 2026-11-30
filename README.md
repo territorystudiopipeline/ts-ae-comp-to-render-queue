@@ -172,9 +172,15 @@ the render.
   part of the comp name, split at `_`, that names a Shot, Sequence, Asset or MasterAsset folder
   anywhere in the project: `sq010_sh010_comp` → `sq010_sh010`, `heroA_turntable` → `heroA`,
   `sq010_titles` → `sq010`. A name used by several folders is flagged, never guessed; no match keeps
-  the work file's context. The task is the work file's task when the folder has it; otherwise, or to
-  publish elsewhere, the artist picks the folder and task in the window (phase 4, part 2). Regex
-  rules (`"match": "regex"`, a `folder` group) are available for other naming.
+  the work file's context. The task is the work file's task when the folder has it. Regex rules
+  (`"match": "regex"`, a `folder` group) are available for other naming.
+- **In the window** (shown only inside AYON): **Publish** (the instance's active flag; off by default,
+  `publish.default_active`), **Product Type** (the creator's types), **Variant**, **Publish To**
+  (click to pick any folder: shots, sequences, assets, master assets) and **Task** (the target folder's
+  tasks). Picking a folder or task applies to all selected rows. **Apply** also creates or updates
+  the AYON instances and shows each row's product name; a problem (missing task, same product twice)
+  shows as a warning on the row. Removing a row removes its instance. Finished rows show what they
+  publish as.
 - **Two items, one product** (e.g. two Slap Comps on one shot): refused when instances are synced (the
   instance is left inactive) and by `ValidateUniqueProducts`.
 - **Publish plug-ins** (`ayon_plugins/publish`, on `PYBLISHPLUGINPATH`):

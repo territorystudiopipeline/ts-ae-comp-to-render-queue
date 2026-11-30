@@ -138,8 +138,16 @@ class Session(object):
         return self.execute(ops, "Include in render" if include else "Leave out of render")
 
     def remove(self, locators):
+        """Remove items from the render queue, and the AYON instances of comps left with none."""
+        comp_ids = set(loc["compId"] for loc in locators)
         ops = [base.op(base.OP_REMOVE, "remove:%d" % i, item=loc) for i, loc in enumerate(locators)]
-        return self.execute(ops, "Remove from the render queue")
+        results = self.execute(ops, "Remove from the render queue")
+        if self.publisher is not None:
+            still_queued = set(i["compId"] for i in self.snapshot["items"])
+            gone = sorted(comp_ids - still_queued)
+            if gone:
+                self.publisher.remove(gone)
+        return results
 
     def requeue(self, locators):
         """
@@ -343,6 +351,28 @@ class Session(object):
         return self.execute(ops, "Update Deadline job states")
 
     # ------------------------------------------------------------------ AYON publishing
+
+    @property
+    def can_publish(self):
+        return self.publisher is not None
+
+    def product_types(self):
+        """[(product type, label)] the creator offers; the first is the default."""
+        return self.publisher.product_types() if self.publisher else []
+
+    def default_publish(self):
+        """Whether new items are ticked to publish (``publish.default_active`` setting)."""
+        return bool((self.settings.get("publish") or {}).get("default_active", False))
+
+    def instance_state(self):
+        """{comp id: the current values of its AYON instance}."""
+        return self.publisher.instance_state() if self.publisher else {}
+
+    def folder_tasks(self, folder_path):
+        return self.publisher.tasks(folder_path) if self.publisher else []
+
+    def search_folders(self, text):
+        return self.publisher.search_folders(text) if self.publisher else []
 
     def publish_context(self, item, row=None):
         """

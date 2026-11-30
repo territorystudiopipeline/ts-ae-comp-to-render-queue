@@ -38,6 +38,7 @@
     "qsettings_ignore_list": ["pool"],
 
     "publish": {
+        "default_active": false,
         "naming": {
             "rules": [
                 {"match": "prefix", "scope": "project",

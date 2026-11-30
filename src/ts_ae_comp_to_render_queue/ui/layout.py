@@ -881,7 +881,8 @@ class Ui_Dialog(object):
         self.clearQueueIcon.addPixmap(QtGui.QPixmap(clear_queue_icon_path), QtGui.QIcon.Normal, QtGui.QIcon.Off)
 
         # Comp Table
-        self.compTableHeaders = ["Comp Name", "Status", "Frame Range", "Frame Output", "Render Template", "Use Comp Name", "Include"]
+        self.compTableHeaders = ["Comp Name", "Status", "Frame Range", "Frame Output", "Render Template", "Use Comp Name", "Include",
+                                 "Publish", "Product Type", "Variant", "Publish To", "Task"]
         self.compTableWidget = DraggableTableWidget(Dialog)
         self.compTableWidget.setObjectName("compTableWidget")
         self.compTableWidget.setColumnCount(len(self.compTableHeaders))
@@ -896,12 +897,13 @@ class Ui_Dialog(object):
         header.setHighlightSections(False)
 
         # Initial column widths (the user's widths are restored from QSettings)
-        for column, width in ((1, 260), (2, 120), (3, 215), (4, 200), (5, 120), (6, 80)):
+        for column, width in ((1, 260), (2, 120), (3, 215), (4, 200), (5, 120), (6, 80),
+                              (7, 70), (8, 130), (9, 110), (10, 200), (11, 120)):
             self.compTableWidget.setColumnWidth(column, width)
 
-        # Use Comp Name / Include: check boxes centred in their cells
+        # Use Comp Name / Include / Publish: check boxes centred in their cells
         self.checkBoxDelegate = CenteredCheckBoxDelegate(self.compTableWidget)
-        for column in (5, 6):
+        for column in (5, 6, 7):
             self.compTableWidget.setItemDelegateForColumn(column, self.checkBoxDelegate)
 
         self.compTableWidget.verticalHeader().setVisible(False)
