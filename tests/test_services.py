@@ -23,7 +23,7 @@ TEMPLATE_DATA = {
     "hierarchy": "shots", "task": {"name": "comp", "type": "Comp"}, "app": "aftereffects",
 }
 RENDERS = os.path.normpath(ROOT + "/ABC/shots/sq010/_work/aftereffects/renders/comp/v003")
-COMP_101 = {"id": 101, "name": "sh010_comp", "frameRate": 25, "frameDuration": 0.04, "duration": 4.0,
+COMP_101 = {"id": 101, "name": "sq010_sh010_comp", "frameRate": 25, "frameDuration": 0.04, "duration": 4.0,
             "displayStartFrame": 1000, "displayStartTime": 40.0, "workAreaStart": 1.0,
             "workAreaDuration": 2.0, "width": 1920, "height": 1080}
 
@@ -101,7 +101,7 @@ def test_apply(make_session, no_folders):
             row(session, 104), row(session, 102, include=False)]
     results = session.apply(rows)
     assert [(r.key, r.ok) for r in results] == [("row101", True), ("row103", True), ("row104", False)]
-    assert results[0].output == os.path.join(RENDERS, "sh010_comp", "exr", "sh010_comp_v003.[####].exr")
+    assert results[0].output == os.path.join(RENDERS, "sq010_sh010_comp", "exr", "sq010_sh010_comp_v003.[####].exr")
     assert "done and can't be changed" in results[2].message
 
     items = dict((i["compId"], i) for i in session.snapshot["items"])
@@ -137,7 +137,7 @@ def test_apply_reports_bad_rows_and_carries_on(make_session, no_folders):
 def test_single_frame_writes_one_file(make_session, no_folders):
     session = make_session()
     result = session.apply([row(session, 101, frame_mode=fr.SINGLE, frame_text="1050")])[0]
-    assert result.ok and result.output.endswith("sh010_comp_v003.exr")
+    assert result.ok and result.output.endswith("sq010_sh010_comp_v003.exr")
 
 
 def test_add_remove_requeue_and_clear(make_session):
@@ -205,13 +205,13 @@ def test_local_render(make_session, tmp_path, monkeypatch):
     assert next(i for i in session.snapshot["items"] if i["compId"] == 102)["status"] == base.UNQUEUED
 
     session.run_local_job(jobs[0])
-    assert (tmp_path / "renders" / "sh010_comp.aep").read_text() == "aep"
+    assert (tmp_path / "renders" / "sq010_sh010_comp.aep").read_text() == "aep"
     assert scripts.runs == [("generate_manifest_for_all_comps.jsx",
-                             {"comps": [{"name": "sh010_comp", "id": 101,
+                             {"comps": [{"name": "sq010_sh010_comp", "id": 101,
                                          "output_location": str(tmp_path / "renders")}]})]
 
     session._script_transport = FakeScripts(fail=True)
-    with pytest.raises(RuntimeError, match="manifest for 'sh010_comp'.*AfterFX.com broke"):
+    with pytest.raises(RuntimeError, match="manifest for 'sq010_sh010_comp'.*AfterFX.com broke"):
         session.run_local_job(jobs[0])
 
 
@@ -236,7 +236,7 @@ DEADLINE_SETTINGS = {"priority": "50", "pool": "ae_pool", "group": "ae", "chunk_
 
 
 def test_check_item():
-    item = {"status": base.QUEUED, "comp": {"name": "sh010_comp"}}
+    item = {"status": base.QUEUED, "comp": {"name": "sq010_sh010_comp"}}
     deadline_submit.check_item(item)
     for name, message in ((" sh010", "spaces"), ("sh-010", "special characters")):
         with pytest.raises(deadline_submit.SubmitCheckError, match=message):
@@ -254,17 +254,17 @@ def test_output_attrs():
 def test_build_job_sends_the_rendered_frames():
     item = {"index": 1, "compId": 101, "status": base.QUEUED, "comp": COMP_101,
             "timeSpanStart": 0.4, "timeSpanDuration": 0.4,
-            "outputModules": [{"index": 1, "name": "EXR", "path": "/r/sh010_comp_v003.[####].exr"}]}
+            "outputModules": [{"index": 1, "name": "EXR", "path": "/r/sq010_sh010_comp_v003.[####].exr"}]}
     project = {"name": "sq010_comp_v003.aep", "hostVersion": "26.0x15"}
     defaults = load_settings([]).get("deadline_defaults")
     job, plugin = deadline_submit.build_job(item, project, DEADLINE_SETTINGS, defaults, "/r/scene.aep",
                                             project_label="ABC", user="jdoe")
     assert job["Frames"] == "1010-1019"
-    assert job["Name"] == "ABC - sq010_comp_v003.aep - sh010_comp - EXR"
+    assert job["Name"] == "ABC - sq010_comp_v003.aep - sq010_sh010_comp - EXR"
     assert (job["Pool"], job["Department"], job["UserName"]) == ("ae_pool", "ABC", "jdoe")
-    assert (job["OutputDirectory0"], job["OutputFilename0"]) == ("/r", "sh010_comp_v003.####.exr")
+    assert (job["OutputDirectory0"], job["OutputFilename0"]) == ("/r", "sq010_sh010_comp_v003.####.exr")
     assert (job["ChunkSize"], job["MachineLimit"]) == ("10", 0)
-    assert (plugin["SceneFile"], plugin["Comp"], plugin["Version"]) == ("/r/scene.aep", "sh010_comp", "26.0")
+    assert (plugin["SceneFile"], plugin["Comp"], plugin["Version"]) == ("/r/scene.aep", "sq010_sh010_comp", "26.0")
 
 
 def test_prepare_submit_and_link(make_session, tmp_path, monkeypatch):
@@ -285,7 +285,7 @@ def test_prepare_submit_and_link(make_session, tmp_path, monkeypatch):
     assert session.run_deadline_job(jobs[0], progress=steps.append) == "job123"
     assert submitted == [("ldn-dl-rcs", 8081)]
     assert steps == ["Copying render scene…", "Manifests in AE…", "Submitting…"]
-    assert session._script_transport.runs[0][1]["comps"][0]["name"] == "sh010_comp"
+    assert session._script_transport.runs[0][1]["comps"][0]["name"] == "sq010_sh010_comp"
     assert [r[0] for r in session._script_transport.runs] == [
         "generate_manifest_for_all_comps.jsx", "generate_manifest_from_comps.jsx"]
 
@@ -297,8 +297,8 @@ def test_prepare_submit_and_link(make_session, tmp_path, monkeypatch):
 
 
 def test_run_job_names_the_failed_step(tmp_path):
-    job = {"comp_name": "sh010_comp", "project_path": str(tmp_path / "missing.aep"),
+    job = {"comp_name": "sq010_sh010_comp", "project_path": str(tmp_path / "missing.aep"),
            "render_scene_path": str(tmp_path / "out" / "scene.aep"), "manifest_args": {},
            "job_attrs": {}, "plugin_attrs": {}}
-    with pytest.raises(RuntimeError, match="render scene backup for comp 'sh010_comp'"):
+    with pytest.raises(RuntimeError, match="render scene backup for comp 'sq010_sh010_comp'"):
         deadline_submit.run_job(job, lambda *a: None, lambda *a: "id")

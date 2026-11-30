@@ -61,7 +61,7 @@ def test_snapshot(ae):
     assert first["index"] == 1
     assert first["timeSpanSetting"] == base.TIME_SPAN_WORK_AREA
     assert (first["timeSpanStart"], first["timeSpanDuration"]) == (1.0, 2.0)
-    assert first["outputModules"] == [{"index": 1, "name": "Lossless", "path": "/renders/sh010_comp_v003.[####].exr"}]
+    assert first["outputModules"] == [{"index": 1, "name": "Lossless", "path": "/renders/sq010_sh010_comp_v003.[####].exr"}]
     assert first["comp"]["displayStartFrame"] == 1000
     assert first["comp"]["frameDuration"] == pytest.approx(0.04)
     assert item(snap, 102)["comment"].startswith("[Deadline ")

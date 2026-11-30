@@ -30,21 +30,21 @@ DEMO_STATE = {
     "nextId": 500,
     "templates": ["Lossless", "High Quality", "Lossless with Alpha"],
     "items": [
-        _comp(101, "sh010_comp", display_start_time=40.0, selected=True),  # frames 1000..1099
-        _comp(102, "sh020_comp", display_start_time=40.0, selected=True),
+        _comp(101, "sq010_sh010_comp", display_start_time=40.0, selected=True),  # frames 1000..1099
+        _comp(102, "sq010_sh020_comp", display_start_time=40.0, selected=True),
         _comp(103, "sq010_titles", duration=2.0, work_area=(0.0, 2.0)),
-        _comp(104, "sh030_comp", display_start_time=40.0),
+        _comp(104, "sq010_sh030_comp", display_start_time=40.0),
     ],
     "queue": [
         {"compId": 101, "status": base.QUEUED, "comment": "", "timeSpanSetting": base.TIME_SPAN_WORK_AREA,
-         "outputModules": [{"name": "Lossless", "path": "/renders/sh010_comp_v003.[####].exr"}]},
+         "outputModules": [{"name": "Lossless", "path": "/renders/sq010_sh010_comp_v003.[####].exr"}]},
         {"compId": 103, "status": base.NEEDS_OUTPUT, "comment": "", "timeSpanSetting": base.TIME_SPAN_COMP,
          "outputModules": [{"name": "Lossless", "path": None}]},
         {"compId": 104, "status": base.DONE, "comment": "", "timeSpanSetting": base.TIME_SPAN_COMP,
-         "outputModules": [{"name": "Lossless", "path": "/renders/sh030_comp_v002.mov"}]},
+         "outputModules": [{"name": "Lossless", "path": "/renders/sq010_sh030_comp_v002.mov"}]},
         {"compId": 102, "status": base.UNQUEUED, "comment": "[Deadline 65a1b2c3d4e5f6a7b8c9d0e1 queued]",
          "timeSpanSetting": base.TIME_SPAN_COMP,
-         "outputModules": [{"name": "Lossless", "path": "/renders/sh020_comp_v003.[####].exr"}]},
+         "outputModules": [{"name": "Lossless", "path": "/renders/sq010_sh020_comp_v003.[####].exr"}]},
     ],
     "presets": {
         os.path.join(PRESET_DIR, name): {"moduleName": os.path.splitext(name)[0]}
@@ -64,10 +64,12 @@ DEMO_TEMPLATE_DATA = {
 
 # AYON folders and their tasks, for the demo's publishing
 DEMO_FOLDERS = {
-    "/shots/sq010": ["comp"],
-    "/shots/sq010/sh010": ["comp", "comp_wip"],
-    "/shots/sq010/sh020": ["comp"],
-    "/shots/sq010/sh030": ["light"],
+    "/shots/sq010": ("Sequence", ["comp"]),
+    "/shots/sq010/sq010_sh010": ("Shot", ["comp", "comp_wip", "gfx"]),
+    "/shots/sq010/sq010_sh020": ("Shot", ["comp"]),
+    "/shots/sq010/sq010_sh030": ("Shot", ["light"]),
+    "/assets/characters/heroA": ("Asset", ["comp", "model"]),
+    "/assets/master/heroA_master": ("MasterAsset", ["comp"]),
 }
 
 

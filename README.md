@@ -167,10 +167,14 @@ the render.
   `ayon_plugins/create/create_ts_render_queue.py` is the file AYON discovers.
 - **Product names** come from AYON's product name profiles, for each instance's own folder and task
   (`GFX_{Composition}_`, `SLAP_{folder[name]}_slap`, `PRC_{folder[name]}_{variant}`).
-- **Publish context:** renders stay in the work file's context; each item publishes to the context
-  its comp name points at (`publish.naming` setting: `sh010_comp` in a sequence work file publishes to
-  the shot `sh010` under it, on the work file's task). No match: the work file's context. The window
-  will let artists pick another context (phase 4, part 2).
+- **Publish context:** renders stay in the work file's context; each item publishes to the folder
+  its comp name starts with (`publish.naming` setting). The default rule takes the longest leading
+  part of the comp name, split at `_`, that names a Shot, Sequence, Asset or MasterAsset folder
+  anywhere in the project: `sq010_sh010_comp` → `sq010_sh010`, `heroA_turntable` → `heroA`,
+  `sq010_titles` → `sq010`. A name used by several folders is flagged, never guessed; no match keeps
+  the work file's context. The task is the work file's task when the folder has it; otherwise, or to
+  publish elsewhere, the artist picks the folder and task in the window (phase 4, part 2). Regex
+  rules (`"match": "regex"`, a `folder` group) are available for other naming.
 - **Two items, one product** (e.g. two Slap Comps on one shot): refused when instances are synced (the
   instance is left inactive) and by `ValidateUniqueProducts`.
 - **Publish plug-ins** (`ayon_plugins/publish`, on `PYBLISHPLUGINPATH`):

@@ -40,7 +40,8 @@
     "publish": {
         "naming": {
             "rules": [
-                {"pattern": "^(?P<folder>sh\\d{3,4})(?:_|$)", "scope": "children"}
+                {"match": "prefix", "scope": "project",
+                 "folder_types": ["Shot", "Sequence", "Asset", "MasterAsset"]}
             ],
             "task": "{workfile_task}"
         }

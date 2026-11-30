@@ -64,18 +64,41 @@ class AyonPublisher(object):
     def workfile_context(self):
         return self._workfile
 
-    def find_folders(self, name, under):
+    def find_folders(self, names, under, folder_types=()):
+        """{name: [folder paths]} for folders named any of ``names`` below ``under``, in one query."""
         import ayon_api
 
         prefix = (under.rstrip("/") + "/") if under else "/"
-        return [folder["path"] for folder in ayon_api.get_folders(self.project_name, folder_names=[name],
-                                                                     fields={"path"})
-                if folder["path"].startswith(prefix)]
+        found = {}
+        for folder in ayon_api.get_folders(self.project_name, folder_names=list(names),
+                                           folder_types=list(folder_types) or None, fields={"path", "name"}):
+            if folder["path"].startswith(prefix):
+                found.setdefault(folder["name"], []).append(folder["path"])
+        return found
 
     def task_exists(self, folder_path, task_name):
         if not task_name:
             return False
         return self.create_context().get_task_entity(folder_path, task_name) is not None
+
+    def tasks(self, folder_path):
+        """The task names on a folder, sorted."""
+        import ayon_api
+
+        folder = ayon_api.get_folder_by_path(self.project_name, folder_path, fields={"id"})
+        if not folder:
+            return []
+        return sorted(task["name"] for task in ayon_api.get_tasks(self.project_name, folder_ids=[folder["id"]],
+                                                                  fields={"name"}))
+
+    def search_folders(self, text, limit=200):
+        """Folder paths whose name contains ``text`` (case-insensitive), for the context picker."""
+        import ayon_api
+
+        text = (text or "").lower()
+        paths = [folder["path"] for folder in ayon_api.get_folders(self.project_name, fields={"path", "name"})
+                 if text in folder["name"].lower()]
+        return sorted(paths)[:limit]
 
     def resolve_context(self, comp_name):
         folder_path, task = self._workfile
@@ -94,6 +117,19 @@ class AyonPublisher(object):
                 if comp_id is not None:
                     by_comp.setdefault(comp_id, instance)
         return by_comp
+
+    def instance_state(self):
+        """{comp id: the tool instance's current values} (spec keys), to show in the window."""
+        state = {}
+        for comp_id, instance in self.instances_by_comp().items():
+            state[comp_id] = {
+                "productType": instance.product_type, "productName": instance.get("productName"),
+                "variant": instance.get("variant"), "folderPath": instance.get("folderPath"),
+                "task": instance.get("task"), "active": bool(instance.get("active", True)),
+                "review": bool(instance.creator_attributes.get("mark_for_review")),
+                "contextSource": (instance.get("ts_render_queue") or {}).get("contextSource"),
+            }
+        return state
 
     def sync(self, specs):
         from ayon_core.pipeline.create import CreatorError

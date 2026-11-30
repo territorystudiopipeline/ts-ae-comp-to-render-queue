@@ -188,7 +188,7 @@ def test_command_line(fake_afterfx, capsys):
     assert cli.main(["snapshot", "--afterfx", FAKE_AFTERFX], out=out) == 0
     text = out.getvalue()
     assert "sq010_comp_v003.aep" in text
-    assert " 1  sh010_comp" in text and "frames 1025-1074" in text
+    assert " 1  sq010_sh010_comp" in text and "frames 1025-1074" in text
     out = io.StringIO()
     assert cli.main(["selftest", "--afterfx", FAKE_AFTERFX], out=out) == 0
     assert "FAIL" not in out.getvalue()

@@ -19,8 +19,15 @@ NAME_TEMPLATES = {
 class FakePublisher(object):
     def __init__(self, folders, workfile=("/shots/sq010", "comp"), naming_settings=None,
                  product_types=(("graphics", "Graphics"), ("slapcomp", "Slap Comp"), ("precomp", "PreComp"))):
-        """:param folders: {folder path: [task names]}."""
-        self.folders = folders
+        """
+        :param folders: {folder path: [task names]}, or {folder path: (folder type, [task names])}.
+        """
+        self.folders = {}
+        self.folder_types = {}
+        for path, value in folders.items():
+            folder_type, tasks = value if isinstance(value, tuple) else (None, value)
+            self.folders[path] = list(tasks)
+            self.folder_types[path] = folder_type or ("Shot" if path.count("/") > 2 else "Sequence")
         self.workfile = workfile
         self.naming_settings = naming_settings
         self._product_types = list(product_types)
@@ -39,12 +46,27 @@ class FakePublisher(object):
     def workfile_context(self):
         return self.workfile
 
-    def find_folders(self, name, under):
+    def find_folders(self, names, under, folder_types=()):
         prefix = (under.rstrip("/") + "/") if under else "/"
-        return [path for path in self.folders if path.rsplit("/", 1)[-1] == name and path.startswith(prefix)]
+        found = {}
+        for path, folder_type in self.folder_types.items():
+            name = path.rsplit("/", 1)[-1]
+            if name in names and path.startswith(prefix) and (not folder_types or folder_type in folder_types):
+                found.setdefault(name, []).append(path)
+        return found
 
     def task_exists(self, folder_path, task):
         return task in self.folders.get(folder_path, [])
+
+    def tasks(self, folder_path):
+        return sorted(self.folders.get(folder_path, []))
+
+    def search_folders(self, text, limit=200):
+        text = (text or "").lower()
+        return sorted(p for p in self.folders if text in p.rsplit("/", 1)[-1].lower())[:limit]
+
+    def instance_state(self):
+        return dict((comp_id, dict(spec)) for comp_id, spec in self.instances.items())
 
     def resolve_context(self, comp_name):
         return naming.resolve(comp_name, self.naming_settings, self.workfile[0], self.workfile[1],

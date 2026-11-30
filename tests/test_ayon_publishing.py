@@ -20,7 +20,8 @@ from ts_ae_comp_to_render_queue.testing.demo_project import DEMO_FOLDERS, demo_s
 from ts_ae_comp_to_render_queue.testing.fake_publisher import FakePublisher
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RULES = {"rules": [{"pattern": r"^(?P<folder>sh\d{3,4})(?:_|$)", "scope": "children"}],
+RULES = {"rules": [{"match": "prefix", "scope": "project",
+                    "folder_types": ["Shot", "Sequence", "Asset", "MasterAsset"]}],
          "task": "{workfile_task}"}
 
 
@@ -31,42 +32,69 @@ def resolve(comp_name, settings=RULES, folders=DEMO_FOLDERS, workfile=("/shots/s
 
 # ---------------------------------------------------------------- naming rules
 
-def test_comp_names_pick_the_shot():
-    assert resolve("sh010_comp") == naming.PublishContext("/shots/sq010/sh010", "comp", naming.NAMING, "")
-    assert resolve("sh020") == naming.PublishContext("/shots/sq010/sh020", "comp", naming.NAMING, "")
+def test_prefixes():
+    assert naming.prefixes("sq010_sh010_comp") == ["sq010_sh010_comp", "sq010_sh010", "sq010"]
+    assert naming.prefixes("comp") == ["comp"]
+    assert naming.prefixes("") == []
+
+
+def test_comp_names_pick_the_longest_matching_folder():
+    assert resolve("sq010_sh010_comp") == naming.PublishContext(
+        "/shots/sq010/sq010_sh010", "comp", naming.NAMING, "")
+    assert resolve("sq010_sh020").folder_path == "/shots/sq010/sq010_sh020"
+    # only the sequence matches: the sequence (here also the work file's folder)
+    assert resolve("sq010_titles") == naming.PublishContext("/shots/sq010", "comp", naming.NAMING, "")
+
+
+def test_assets_and_master_assets():
+    assert resolve("heroA_turntable") == naming.PublishContext(
+        "/assets/characters/heroA", "comp", naming.NAMING, "")
+    assert resolve("heroA_master_beauty").folder_path == "/assets/master/heroA_master"
 
 
 def test_no_match_keeps_the_work_file_context():
-    assert resolve("sq010_titles") == naming.PublishContext("/shots/sq010", "comp", naming.WORKFILE, "")
-    assert resolve("sh999_comp").source == naming.WORKFILE   # no such shot under the sequence
+    assert resolve("titles_main") == naming.PublishContext("/shots/sq010", "comp", naming.WORKFILE, "")
+    assert resolve("sq999_sh010_comp").source == naming.WORKFILE
 
 
-def test_a_shot_without_the_task_is_flagged():
-    context = resolve("sh030_comp")
-    assert (context.folder_path, context.task, context.source) == ("/shots/sq010/sh030", None, naming.NAMING)
+def test_folder_types_limit_the_match():
+    folders = dict(DEMO_FOLDERS, **{"/library/heroA": ("Library", ["comp"])})
+    assert resolve("heroA_x", folders=folders).folder_path == "/assets/characters/heroA"
+    anything = {"rules": [{"match": "prefix", "scope": "project"}]}
+    context = resolve("heroA_x", anything, folders)
+    assert context.source == naming.WORKFILE and "is the name of 2 folders" in context.message
+
+
+def test_a_folder_without_the_task_is_flagged():
+    context = resolve("sq010_sh030_comp")
+    assert (context.folder_path, context.task, context.source) == ("/shots/sq010/sq010_sh030", None, naming.NAMING)
     assert "no task 'comp'" in context.message
 
 
-def test_scopes():
-    folders = dict(DEMO_FOLDERS, **{"/shots/sq020/sh010": ["comp"], "/shots/sq020": ["comp"]})
-    project = {"rules": [{"pattern": r"^(?P<folder>sh\d{3})", "scope": "project"}]}
-    ambiguous = resolve("sh010_comp", project, folders)
-    assert ambiguous.source == naming.WORKFILE and "matches 2 folders" in ambiguous.message
-    siblings = {"rules": [{"pattern": r"^(?P<folder>sq\d{3})", "scope": "siblings"}]}
-    context = resolve("sq020_end", siblings, folders, workfile=("/shots/sq010", "comp"))
-    assert context.folder_path == "/shots/sq020"
+def test_regex_rules_and_scopes():
+    folders = dict(DEMO_FOLDERS, **{"/shots/sq020": ("Sequence", ["comp"]),
+                                   "/shots/sq020/sh010": ("Shot", ["comp"]),
+                                   "/shots/sq010/sh010": ("Shot", ["comp"])})
+    children = {"rules": [{"match": "regex", "pattern": r"^(?P<folder>sh\d{3})", "scope": "children"}]}
+    assert resolve("sh010_comp", children, folders).folder_path == "/shots/sq010/sh010"
+    project = {"rules": [{"match": "regex", "pattern": r"^(?P<folder>sh\d{3})", "scope": "project"}]}
+    assert "is the name of 2 folders" in resolve("sh010_comp", project, folders).message
+    siblings = {"rules": [{"match": "regex", "pattern": r"^(?P<folder>sq\d{3})", "scope": "siblings"}]}
+    assert resolve("sq020_end", siblings, folders).folder_path == "/shots/sq020"
     assert naming.search_root("siblings", "/shots") == ""
     with pytest.raises(ValueError):
         naming.search_root("galaxy", "/shots")
+    with pytest.raises(ValueError):
+        naming.candidate_names({"match": "telepathy"}, "x")
 
 
 # ---------------------------------------------------------------- specs and duplicates
 
 def test_instance_spec_defaults():
-    item = {"compId": 101, "comp": {"name": "sh010_comp"}}
-    context = naming.PublishContext("/shots/sq010/sh010", "comp", naming.NAMING, "")
+    item = {"compId": 101, "comp": {"name": "sq010_sh010_comp"}}
+    context = naming.PublishContext("/shots/sq010/sq010_sh010", "comp", naming.NAMING, "")
     spec = publish_service.instance_spec(item, {"key": "r1", "publish": True}, context, "graphics")
-    assert spec == {"key": "r1", "compId": 101, "compName": "sh010_comp", "folderPath": "/shots/sq010/sh010",
+    assert spec == {"key": "r1", "compId": 101, "compName": "sq010_sh010_comp", "folderPath": "/shots/sq010/sq010_sh010",
                     "task": "comp", "productType": "graphics", "variant": "Main", "active": True,
                     "review": True, "contextSource": naming.NAMING}
 
@@ -97,32 +125,32 @@ def test_sync_publish():
     session = demo_session()
     rows = rows_for(session, {103: {"product_type": "precomp", "variant": "titles"}})
     results = session.sync_publish(rows)
-    assert results["row101"]["productName"] == "GFX_sh010_comp_"          # graphics, the default
-    assert results["row101"]["context"].folder_path == "/shots/sq010/sh010"
+    assert results["row101"]["productName"] == "GFX_sq010_sh010_comp_"    # graphics, the default
+    assert results["row101"]["context"].folder_path == "/shots/sq010/sq010_sh010"
     assert results["row103"]["productName"] == "PRC_sq010_titles"
-    assert results["row103"]["context"].source == naming.WORKFILE
+    assert results["row103"]["context"].folder_path == "/shots/sq010"   # the sequence
     instances = session.publisher.instances
-    assert instances[101]["folderPath"] == "/shots/sq010/sh010" and instances[101]["active"]
+    assert instances[101]["folderPath"] == "/shots/sq010/sq010_sh010" and instances[101]["active"]
     assert instances[103]["productType"] == "precomp"
 
 
 def test_picked_context_and_publish_tick():
     session = demo_session()
-    rows = rows_for(session, {101: {"context_source": naming.PICKED, "folder_path": "/shots/sq010/sh020",
+    rows = rows_for(session, {101: {"context_source": naming.PICKED, "folder_path": "/shots/sq010/sq010_sh020",
                                     "task": "comp", "publish": False}})
     results = session.sync_publish(rows)
     assert results["row101"]["context"].source == naming.PICKED
-    assert session.publisher.instances[101]["folderPath"] == "/shots/sq010/sh020"
+    assert session.publisher.instances[101]["folderPath"] == "/shots/sq010/sq010_sh020"
     assert session.publisher.instances[101]["active"] is False
 
 
 def test_two_slapcomps_on_one_shot_are_refused():
     session = demo_session()
     session.execute([base.op(base.OP_ADD_COMP, compId=102)], "add")
-    session.host.state["items"][1]["name"] = "sh010_slap_b"   # comp 102 now also names shot sh010
+    session.host.state["items"][1]["name"] = "sq010_sh010_slap_b"   # comp 102 now also names shot sq010_sh010
     rows = rows_for(session, {101: {"product_type": "slapcomp"}, 102: {"product_type": "slapcomp"}})
     results = session.sync_publish(rows)
-    assert "2 items would publish SLAP_sh010_slap" in results["row101"]["error"]
+    assert "2 items would publish SLAP_sq010_sh010_slap" in results["row101"]["error"]
     assert results["row102"]["error"] == results["row101"]["error"]
     assert session.publisher.instances[101]["active"] is False   # never published twice
 
@@ -282,7 +310,7 @@ class FakeCreateContext(object):
         return {"name": path.rsplit("/", 1)[-1], "path": path} if path in DEMO_FOLDERS else None
 
     def get_task_entity(self, path, task):
-        return {"name": task} if task in DEMO_FOLDERS.get(path, []) else None
+        return {"name": task} if task in DEMO_FOLDERS.get(path, (None, []))[1] else None
 
     def get_current_project_name(self):
         return "ABC"
@@ -299,17 +327,17 @@ def test_creator(creator_module):
     assert creator.product_types() == [("graphics", "Graphics"), ("slapcomp", "Slap Comp")]
     assert creator.default_product_type() == "graphics"
 
-    spec = {"key": "r", "compId": 101, "compName": "sh010 comp!", "folderPath": "/shots/sq010/sh010",
+    spec = {"key": "r", "compId": 101, "compName": "sq010_sh010 comp!", "folderPath": "/shots/sq010/sq010_sh010",
             "task": "comp", "productType": "graphics", "variant": "Main", "active": True, "review": True,
             "contextSource": naming.NAMING}
-    assert creator.product_name_for(spec) == "GFX_sh010comp_"
-    assert creator.product_name_for(dict(spec, productType="slapcomp")) == "SLAP_sh010_slap"
+    assert creator.product_name_for(spec) == "GFX_sq010_sh010comp_"
+    assert creator.product_name_for(dict(spec, productType="slapcomp")) == "SLAP_sq010_sh010_slap"
     with pytest.raises(Exception, match="Folder not found"):
         creator.product_name_for(dict(spec, folderPath="/nowhere"))
 
     instance = creator.create_from_spec(spec)
     stored = creator_module.stub.imprinted[instance.id]
-    assert stored["members"] == [101] and stored["folderPath"] == "/shots/sq010/sh010"
+    assert stored["members"] == [101] and stored["folderPath"] == "/shots/sq010/sq010_sh010"
     assert stored["creator_attributes"] == {"render_target": "frames", "mark_for_review": True}
     assert stored["publish_attributes"] == {"ValidateInstanceInContext": {"active": False}}
     assert stored["productType"] == "graphics" and creator.added == [instance]
