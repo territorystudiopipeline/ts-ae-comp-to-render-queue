@@ -358,7 +358,7 @@ and the other defaults stay per project. Output paths are unchanged, so nothing 
 | 0. Spikes | S1, S3, S4 (section 10); D4 | results recorded here |
 | 1. Rez package skeleton | layout, `package.py`, CMake, existing modules moved, SGTK files removed, tests run | `rez build` works and the tests pass in a rez environment |
 | 2. After Effects host *(done, except the check in a real After Effects)* | JSX library, both transports, mock tests, local render monitor on the new host | queue snapshot, apply and render work in After Effects through `AfterFX.com` |
-| 3. Services and UI port | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end against After Effects outside AYON |
+| 3. Services and UI port *(services done; window port in progress)* | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end against After Effects outside AYON |
 | 4. AYON integration | creator, naming rules, context picker, publish plug-ins, render pool attribute, `launch.show()` | the creator works from the Publisher with the Script Editor as the launcher |
 | 5. Entry point | fork (panel, `enabled`, creator paths if needed); package added to the After Effects request in `ayon-launch-environment` (by its owners) | button opens the tool in a test bundle; version switching works |
 | 6. Pilot | one project, AYON's render creator off, checklist run by an artist | sign-off |

@@ -90,6 +90,20 @@ def locator(item):
     return {"index": item["index"], "compId": item["compId"]}
 
 
+def find_item(items, locator):
+    """
+    The snapshot or render_status item for a locator, by the same rules the hosts use: the item at
+    the index when its comp matches, otherwise the only item with that comp. None if not found.
+    """
+    if not locator:
+        return None
+    for item in items:
+        if item["index"] == locator.get("index") and item["compId"] == locator.get("compId"):
+            return item
+    matches = [item for item in items if item["compId"] == locator.get("compId")]
+    return matches[0] if len(matches) == 1 else None
+
+
 def op(kind, op_id=None, **fields):
     """One operation for ``execute``."""
     if kind not in ALL_OPS:

@@ -1,0 +1,332 @@
+"""
+The session: the only object the window holds. It ties the host (After Effects), the settings and
+the pipeline context (AYON) to the services, and keeps the latest snapshot.
+
+Everything here is plain Python and safe on the GUI thread. The ``run_*`` methods only touch files
+and AfterFX.com / Deadline, so the window may call them from a worker thread.
+
+The pipeline context is any object with:
+    ``template_data()``  template data for output paths (integrations/ayon/context.py)
+    ``project_label``    the project name used in Deadline job names
+    ``render_pool``      the project's default Deadline pool, or None
+"""
+import logging
+import os
+
+from .. import output_paths
+from ..host import base
+from ..host.aftereffects import afterfx
+from ..host.aftereffects.transports import AfterFXComTransport
+from . import planner
+from .deadline import jobs as deadline_jobs
+from .deadline import submit as deadline_submit
+from .render_follower import RenderFollower
+
+logger = logging.getLogger(__name__)
+
+PROJECT_MANIFEST_JSX = os.path.join(afterfx.JSX_DIR, "generate_manifest_for_all_comps.jsx")
+COMP_MANIFEST_JSX = os.path.join(afterfx.JSX_DIR, "generate_manifest_from_comps.jsx")
+REMOVABLE_FINISHED = (base.DONE, base.USER_STOPPED)
+
+
+class SessionError(Exception):
+    """Something the artist has to fix first (no project saved, nothing queued...)."""
+
+
+class StaticContext(object):
+    """A fixed pipeline context: tests, the demo, and running outside AYON."""
+
+    def __init__(self, template_data, project_label="", render_pool=None):
+        self._template_data = template_data
+        self.project_label = project_label
+        self.render_pool = render_pool
+
+    def template_data(self):
+        return self._template_data
+
+
+class Session(object):
+    def __init__(self, host, settings, context, script_transport=None, log=None):
+        self.host = host
+        self.settings = settings
+        self.context = context
+        self.log = log or logger
+        self._script_transport = script_transport
+        self._template_data = None
+        self.snapshot = None
+
+    # ------------------------------------------------------------------ reading
+
+    def refresh(self):
+        self.snapshot = self.host.snapshot()
+        return self.snapshot
+
+    def presets(self):
+        """{preset name: preset .aep path}, in settings order."""
+        return dict(self.settings.render_presets())
+
+    def item(self, locator):
+        return base.find_item((self.snapshot or self.refresh())["items"], locator)
+
+    def template_data(self):
+        if self._template_data is None:
+            self._template_data = self.context.template_data()
+        return self._template_data
+
+    def path_for(self, item, preset_path, use_comp_name, render_scene=False):
+        """The output path (or render scene path) for a snapshot item."""
+        return output_paths.build_output_path(
+            self.settings.get("output_templates"), self.template_data(), preset_path,
+            self.settings.get("render_preset_movie_formats") or [],
+            (self.snapshot or {}).get("project", {}).get("name"),
+            item["comp"]["name"], use_comp_name, render_scene)
+
+    def check_project(self):
+        """Raise SessionError unless there's a saved project with something in the queue."""
+        snapshot = self.refresh()
+        if not snapshot["project"]["path"]:
+            raise SessionError("Save the project before rendering.")
+        if not snapshot["items"]:
+            raise SessionError("Add some comps to the render queue first.")
+        return snapshot
+
+    # ------------------------------------------------------------------ queue changes
+
+    def execute(self, ops, label):
+        results = self.host.execute(ops, label=label) if ops else []
+        self.refresh()
+        return results
+
+    def add_selected_comps(self):
+        """Add the comps selected in After Effects' Project panel. Returns how many were added."""
+        snapshot = self.refresh()
+        ops = [base.op(base.OP_ADD_COMP, "add:%s" % comp_id, compId=comp_id)
+               for comp_id in snapshot["selectedCompIds"]]
+        results = self.execute(ops, "Add comps to the render queue")
+        return sum(1 for r in results if r["status"] == base.OK)
+
+    def apply(self, rows):
+        """Apply the rows' templates, frame ranges and output paths. Returns [planner.RowResult]."""
+        snapshot = self.refresh()
+        plan = planner.plan_apply(snapshot, rows, self.presets(), self.path_for)
+        for key, output in list(plan.outputs.items()):
+            try:
+                os.makedirs(os.path.dirname(output), exist_ok=True)
+            except OSError as error:
+                plan.errors[key] = "Can't create the output folder: %s" % error
+        if plan.errors:
+            # Drop the operations of rows refused since planning (output folders)
+            plan.ops = [o for o in plan.ops if o["id"].split("|")[0] not in plan.errors]
+            plan.rows = [(key, t) for key, t in plan.rows if key not in plan.errors]
+        results = self.execute(plan.ops, "Apply render settings")
+        return planner.results_by_row(plan, results)
+
+    def set_included(self, locators, include):
+        ops = [base.op(base.OP_SET_RENDER, "render:%d" % i, item=loc, render=bool(include))
+               for i, loc in enumerate(locators)]
+        return self.execute(ops, "Include in render" if include else "Leave out of render")
+
+    def remove(self, locators):
+        ops = [base.op(base.OP_REMOVE, "remove:%d" % i, item=loc) for i, loc in enumerate(locators)]
+        return self.execute(ops, "Remove from the render queue")
+
+    def requeue(self, locators):
+        """
+        Queue finished items again. An item submitted to Deadline (unqueued, with a job tag) is
+        queued as it is; a rendered item is duplicated (After Effects can't render it again).
+        """
+        ops = []
+        for i, locator in enumerate(locators):
+            item = self.item(locator)
+            if item is None:
+                continue
+            if deadline_jobs.read_tag(item["comment"]):
+                ops.append(base.op(base.OP_SET_COMMENT, "tag:%d" % i, item=locator,
+                                   comment=deadline_jobs.clear_tag(item["comment"])))
+                ops.append(base.op(base.OP_SET_RENDER, "render:%d" % i, item=locator, render=True))
+            else:
+                ops.append(base.op(base.OP_DUPLICATE, "dup:%d" % i, item=locator, queue=True))
+        return self.execute(ops, "Re-queue")
+
+    def clear_finished(self, job_states=None):
+        """
+        Remove rendered and stopped items, and items whose Deadline job completed (failed ones stay).
+        ``job_states``: the latest known {job id: state}, newer than the comment tags.
+        """
+        job_states = job_states or {}
+        snapshot = self.refresh()
+        ops = []
+        for item in snapshot["items"]:
+            remove = item["status"] in REMOVABLE_FINISHED
+            tag = deadline_jobs.read_tag(item["comment"]) if item["status"] == base.UNQUEUED else None
+            if tag:
+                remove = job_states.get(tag[0], tag[1]) == deadline_jobs.COMPLETED
+            if remove:
+                ops.append(base.op(base.OP_REMOVE, "remove:%d" % item["index"], item=base.locator(item)))
+        results = self.execute(ops, "Clear finished render queue items")
+        return sum(1 for r in results if r["status"] == base.OK)
+
+    def open_comp(self, comp_id):
+        self.host.open_comp(comp_id)
+
+    def save(self):
+        return self.host.save()
+
+    # ------------------------------------------------------------------ manifests
+
+    def script_transport(self):
+        """AfterFX.com for the manifest scripts: safe from the submission thread."""
+        if self._script_transport is None:
+            project = (self.snapshot or self.refresh())["project"]
+            self._script_transport = AfterFXComTransport(
+                ae_version=project.get("hostVersion"), afterfx_path=self.settings.get("afterfx_path"),
+                timeout=self.settings.get("afterfx_timeout") or None, log=self.log)
+        return self._script_transport
+
+    @staticmethod
+    def manifest_args(item, render_scene_path, comp_manifest):
+        return {"scripts": [PROJECT_MANIFEST_JSX] + ([COMP_MANIFEST_JSX] if comp_manifest else []),
+                "args": {"comps": [{"name": item["comp"]["name"], "id": item["comp"]["id"],
+                                    "output_location": os.path.dirname(render_scene_path)}]}}
+
+    def run_manifests(self, manifest_args, render_scene_path=None, log=None):
+        """Generate the manifests next to the render scene. Safe in a worker thread."""
+        transport = self.script_transport()
+        for script in manifest_args["scripts"]:
+            transport.run(script, manifest_args["args"], strict=True, log=log or self.log)
+
+    # ------------------------------------------------------------------ local render
+
+    def prepare_local_render(self, rows):
+        """
+        Check the project and work out the render scene of each included row; leave the others out
+        of the render. Returns ``(jobs, errors)``: jobs to run with run_local_job (in a thread if
+        you like), and {row key: message}.
+        """
+        snapshot = self.check_project()
+        jobs, errors, leave_out = [], {}, []
+        for row in rows:
+            item = base.find_item(snapshot["items"], row["item"])
+            if item is None:
+                errors[row["key"]] = "The render queue item is gone; refresh the table"
+                continue
+            if not row.get("include") or item["status"] == base.NEEDS_OUTPUT:
+                if item["status"] == base.QUEUED:
+                    leave_out.append(base.locator(item))
+                continue
+            try:
+                preset_path = self.presets().get(row.get("preset"))
+                if not preset_path:
+                    raise ValueError("Pick a render format")
+                scene = self.path_for(item, preset_path, bool(row.get("use_comp_name")), True)
+            except (ValueError, output_paths.OutputPathError) as error:
+                errors[row["key"]] = str(error)
+                continue
+            jobs.append({"key": row["key"], "item": base.locator(item), "comp_name": item["comp"]["name"],
+                         "project_path": snapshot["project"]["path"], "render_scene_path": scene,
+                         "manifest_args": self.manifest_args(item, scene, comp_manifest=False)})
+        if leave_out:
+            self.set_included(leave_out, False)
+        return jobs, errors
+
+    def run_local_job(self, job, log=None):
+        """Manifests, then the render scene copy, for one row. Safe in a worker thread."""
+        import shutil
+
+        os.makedirs(os.path.dirname(job["render_scene_path"]), exist_ok=True)
+        try:
+            self.run_manifests(job["manifest_args"], job["render_scene_path"], log=log)
+        except Exception as error:
+            raise RuntimeError("Failed to generate the manifest for '%s': %s" % (job["comp_name"], error))
+        try:
+            shutil.copy(job["project_path"], job["render_scene_path"])
+        except Exception as error:
+            raise RuntimeError("Failed to create the render scene for '%s': %s" % (job["comp_name"], error))
+
+    def follow_render(self, count_frames=True):
+        """A RenderFollower for the queued (or rendering) items, keyed by locator."""
+        snapshot = self.refresh()
+        entries = []
+        for item in snapshot["items"]:
+            if item["status"] not in (base.QUEUED, base.RENDERING):
+                continue
+            comp = item["comp"]
+            entries.append({"key": (item["index"], item["compId"]), "item": base.locator(item),
+                            "outputs": [m["path"] for m in item["outputModules"] if m["path"]],
+                            "expected": int(round(item["timeSpanDuration"] / comp["frameDuration"]))})
+        return RenderFollower(entries, count_frames=count_frames)
+
+    def start_render(self, show_window=True):
+        self.host.start_render(show_window=show_window)
+
+    # ------------------------------------------------------------------ Deadline
+
+    def prepare_deadline(self, rows, deadline_settings):
+        """
+        Check the project and build a Deadline job for each included row. Returns ``(jobs, errors)``;
+        jobs are plain data for run_deadline_job (in the submission thread).
+        """
+        snapshot = self.check_project()
+        defaults = self.settings.get("deadline_defaults") or {}
+        jobs, errors = [], {}
+        for row in rows:
+            if not row.get("include"):
+                continue
+            item = base.find_item(snapshot["items"], row["item"])
+            try:
+                if item is None:
+                    raise deadline_submit.SubmitCheckError("The render queue item is gone; refresh the table")
+                deadline_submit.check_item(item)
+                preset_path = self.presets().get(row.get("preset"))
+                if not preset_path:
+                    raise deadline_submit.SubmitCheckError("Pick a render format")
+                scene = self.path_for(item, preset_path, bool(row.get("use_comp_name")), True)
+                job_attrs, plugin_attrs = deadline_submit.build_job(
+                    item, snapshot["project"], deadline_settings, defaults, scene,
+                    project_label=self.context.project_label,
+                    pool_default=self.context.render_pool or "none",
+                    movie_formats=defaults.get("movie_formats") or [])
+            except (ValueError, output_paths.OutputPathError) as error:
+                errors[row["key"]] = str(error)
+                continue
+            jobs.append({"key": row["key"], "item": base.locator(item), "comp_name": item["comp"]["name"],
+                         "project_path": snapshot["project"]["path"], "render_scene_path": scene,
+                         "manifest_args": self.manifest_args(item, scene, comp_manifest=True),
+                         "job_attrs": job_attrs, "plugin_attrs": plugin_attrs})
+        return jobs, errors
+
+    def run_deadline_job(self, job, progress=None, log=None):
+        """Copy, manifests, submit for one job. Safe in a worker thread. Returns the job id."""
+        log = log or self.log
+        return deadline_submit.run_job(
+            job, lambda args, scene: self.run_manifests(args, scene, log=log),
+            lambda job_attrs, plugin_attrs: deadline_submit.submit_job(
+                self.settings.get("deadline_host"), self.settings.get("deadline_port"),
+                job_attrs, plugin_attrs, log=log),
+            progress=progress, log=log)
+
+    def link_jobs(self, submitted):
+        """
+        After a submission: tag each item's comment with its job and leave it out of the queue, so
+        Render Locally / Submit don't send it again. ``submitted``: [(locator, job id)].
+        Not saved: After Effects asks to save before closing a changed project.
+        """
+        ops = []
+        for i, (locator, job_id) in enumerate(submitted):
+            item = self.item(locator)
+            if item is None:
+                continue
+            ops.append(base.op(base.OP_SET_COMMENT, "tag:%d" % i, item=locator,
+                               comment=deadline_jobs.write_tag(item["comment"], job_id, deadline_jobs.QUEUED)))
+            ops.append(base.op(base.OP_SET_RENDER, "render:%d" % i, item=locator, render=False))
+        return self.execute(ops, "Link Deadline jobs")
+
+    def update_job_tags(self, job_states):
+        """Write changed job states ({job id: state}) into the item comments."""
+        ops = []
+        for item in (self.snapshot or self.refresh())["items"]:
+            tag = deadline_jobs.read_tag(item["comment"])
+            if tag and tag[0] in job_states and tag[1] != job_states[tag[0]]:
+                ops.append(base.op(base.OP_SET_COMMENT, "tag:%d" % item["index"], item=base.locator(item),
+                                   comment=deadline_jobs.write_tag(item["comment"], tag[0], job_states[tag[0]])))
+        return self.execute(ops, "Update Deadline job states")

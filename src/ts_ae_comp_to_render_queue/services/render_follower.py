@@ -34,14 +34,8 @@ STATUS_STATES = {
 Change = collections.namedtuple("Change", "key state message")
 
 
-def find_status(items, locator):
-    """The render_status() entry for a locator (same rules as the hosts), or None."""
-    index = locator.get("index")
-    for entry in items:
-        if entry["index"] == index and entry["compId"] == locator["compId"]:
-            return entry
-    matches = [entry for entry in items if entry["compId"] == locator["compId"]]
-    return matches[0] if len(matches) == 1 else None
+# The same lookup rules as the hosts
+find_status = base.find_item
 
 
 class RenderFollower(object):
