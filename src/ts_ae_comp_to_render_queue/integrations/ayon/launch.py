@@ -22,7 +22,14 @@ def build_session():
     return Session(AEHost(AyonStubTransport(get_stub())), load_settings(), AyonContext())
 
 
+def ayon_stylesheet():
+    """AYON's own dark style, used when ts_qt_utils isn't in the rez resolve."""
+    from ayon_core import style
+
+    return style.load_stylesheet()
+
+
 def show():
     from ...ui.window import open_window
 
-    return open_window(build_session())
+    return open_window(build_session(), fallback_stylesheet=ayon_stylesheet)

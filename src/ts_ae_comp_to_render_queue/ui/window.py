@@ -11,8 +11,13 @@ TITLE = "Render Queue"
 _WINDOW = None
 
 
-def open_window(session, parent=None):
-    """Show the render queue window for ``session`` and return it."""
+def open_window(session, parent=None, fallback_stylesheet=None):
+    """
+    Show the render queue window for ``session`` and return it.
+
+    :param fallback_stylesheet: a callable returning a stylesheet to use when ts_qt_utils isn't
+        available (inside AYON: AYON's own dark style, so the window's white icons stay visible).
+    """
     global _WINDOW
     ensure_binding()
     from qtpy import QtCore
@@ -32,6 +37,12 @@ def open_window(session, parent=None):
         window.setWindowTitle("%s %s" % (TITLE, __version__))
         window.setWindowFlags(window.windowFlags() | QtCore.Qt.Window)
         window.setAttribute(QtCore.Qt.WA_DeleteOnClose, True)
+        if not window._qss and fallback_stylesheet is not None:
+            try:
+                window._qss = fallback_stylesheet() or ""
+                window.setStyleSheet(window._qss)
+            except Exception as error:
+                logger.debug("No fallback stylesheet: %s", error)
         _WINDOW = window
     window.show()
     window.raise_()
