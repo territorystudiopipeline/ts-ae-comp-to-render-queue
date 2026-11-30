@@ -82,7 +82,8 @@ def test_only_listed_legacy_modules_use_toolkit():
 
 @pytest.mark.parametrize("rel", sorted(rel for rel, _ in modules()
                                        if rel not in LEGACY_TOOLKIT
-                                       and not rel.startswith("integrations/ayon/")))
+                                       and not rel.startswith("integrations/ayon/")
+                                       and rel != "__main__.py"))
 def test_module_imports_without_ayon_or_toolkit(rel):
     name = PACKAGE + "." + rel[:-3].replace("/", ".")
     importlib.import_module(name[:-len(".__init__")] if name.endswith(".__init__") else name)

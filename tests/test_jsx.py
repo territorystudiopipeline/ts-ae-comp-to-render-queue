@@ -160,3 +160,38 @@ def test_afterfx_com_needs_a_known_install():
     transport = AfterFXComTransport(ae_version="not a version", afterfx_path="/no/such/AfterFX.com")
     with pytest.raises(afterfx.AfterFXError, match="missing file"):
         transport.resolve()
+
+
+# ---------------------------------------------------------------- self-test and command line
+
+def test_selftest_is_es3():
+    from ts_ae_comp_to_render_queue.host.aftereffects.host import SELFTEST
+    tokens = _code_tokens(open(SELFTEST, encoding="utf-8").read())
+    assert not tokens & (ES3_FORBIDDEN_WORDS | {"=>", "...", "`"})
+
+
+def test_selftest_passes_on_the_mock_and_cleans_up(tmp_path):
+    from ts_ae_comp_to_render_queue.testing.demo_project import PRESET_DIR
+    mock = MockAE(demo_state())
+    before = (len(mock.state["items"]), len(mock.state["queue"]))
+    checks = mock.host.self_test(output_folder=str(tmp_path),
+                                 preset_path=PRESET_DIR + "/exr_workingSpace_RGBA.aep")
+    assert len(checks) == 17
+    assert [c for c in checks if not c["ok"]] == []
+    assert (len(mock.state["items"]), len(mock.state["queue"])) == before
+
+
+def test_command_line(fake_afterfx, capsys):
+    import io
+    from ts_ae_comp_to_render_queue import cli
+    out = io.StringIO()
+    assert cli.main(["snapshot", "--afterfx", FAKE_AFTERFX], out=out) == 0
+    text = out.getvalue()
+    assert "sq010_comp_v003.aep" in text
+    assert " 1  sh010_comp" in text and "frames 1025-1074" in text
+    out = io.StringIO()
+    assert cli.main(["selftest", "--afterfx", FAKE_AFTERFX], out=out) == 0
+    assert "FAIL" not in out.getvalue()
+    out = io.StringIO()
+    assert cli.main(["ping", "--afterfx", "/no/such/AfterFX.com"], out=out) == 2
+    assert out.getvalue().startswith("Error:")

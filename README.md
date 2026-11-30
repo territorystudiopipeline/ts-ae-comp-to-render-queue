@@ -78,6 +78,26 @@ Effects. Its state is the in-memory host's format, and `tests/test_host_contract
 tests on both hosts. `tests/test_jsx.py` also checks the library stays ES3 (fully with `esprima`
 installed) and runs `AfterFX.com` end to end with a fake executable. The JSX tests need `dukpy`.
 
+### Checking a real After Effects
+
+On a Windows machine with After Effects open (the package's `src` on `PYTHONPATH`, or in a rez
+environment):
+
+```bash
+python -m ts_ae_comp_to_render_queue snapshot --ae-version 26.0
+```
+
+```bash
+python -m ts_ae_comp_to_render_queue selftest --ae-version 26.0
+```
+
+- `ping` and `snapshot` only read.
+- `selftest` checks the After Effects behaviour the package relies on (render queue status rules,
+  the Time Span setting, duplicates, preset import). It works on a temporary comp that it removes
+  again, and it runs in one undo group. Run it in an empty project to be safe.
+- Use `--afterfx` to give the `AfterFX.com` path instead of `--ae-version`.
+- `selftest` exits with 1 if any check fails; send the output along.
+
 ## Settings
 
 `settings_defaults.json` holds the values from `ts-ae-comp-to-render-queue.yml` in ts-config-default2.

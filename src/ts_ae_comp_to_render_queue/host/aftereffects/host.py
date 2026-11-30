@@ -16,6 +16,7 @@ from . import afterfx
 logger = logging.getLogger(__name__)
 
 LIBRARY = os.path.join(afterfx.JSX_DIR, "render_queue_ae.jsx")
+SELFTEST = os.path.join(afterfx.JSX_DIR, "selftest_ae.jsx")
 
 # Reads that should come back quickly: a stuck run reports an error instead of hanging the window.
 QUICK_TIMEOUT = 60
@@ -28,10 +29,19 @@ class AEHost(base.RenderQueueHost):
         self.transport = transport
         self.log = log or logger
 
-    def _call(self, op, request=None, timeout=None):
-        value, _ = self.transport.run(LIBRARY, {"op": op, "request": request or {}},
+    def _call(self, op, request=None, timeout=None, script=LIBRARY):
+        value, _ = self.transport.run(script, {"op": op, "request": request or {}},
                                       timeout=timeout, strict=True, log=self.log)
         return value
+
+    def self_test(self, output_folder=None, preset_path=None):
+        """
+        Check the After Effects behaviour this package assumes, on a temporary comp that's removed
+        again (jsx/selftest_ae.jsx). Returns ``[{"name", "expected", "actual", "ok"}]``.
+        """
+        value = self._call("selftest", {"outputFolder": output_folder, "presetPath": preset_path},
+                           script=SELFTEST)
+        return (value or {}).get("checks") or []
 
     def ping(self):
         return self._call("ping", timeout=QUICK_TIMEOUT)

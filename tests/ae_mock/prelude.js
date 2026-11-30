@@ -60,8 +60,19 @@ __getter(CompItem.prototype, "displayStartTime", function () { return this._s.di
 __getter(CompItem.prototype, "displayStartFrame", function () {
     return (S.displayStartFrame || 0) + Math.round((this._s.displayStartTime || 0) * this._s.frameRate);
 });
-__getter(CompItem.prototype, "workAreaStart", function () { return this._s.workAreaStart; });
-__getter(CompItem.prototype, "workAreaDuration", function () { return this._s.workAreaDuration; });
+__getter(CompItem.prototype, "workAreaStart", function () { return this._s.workAreaStart; },
+         function (v) { this._s.workAreaStart = v; });
+__getter(CompItem.prototype, "workAreaDuration", function () { return this._s.workAreaDuration; },
+         function (v) { this._s.workAreaDuration = v; });
+CompItem.prototype.remove = function () {
+    var id = this._s.id;
+    var kept = [];
+    for (var i = 0; i < S.items.length; i++) { if (S.items[i].id !== id) { kept.push(S.items[i]); } }
+    S.items = kept;
+    var queue = [];
+    for (var q = 0; q < S.queue.length; q++) { if (S.queue[q].compId !== id) { queue.push(S.queue[q]); } }
+    S.queue = queue;
+};
 __getter(CompItem.prototype, "width", function () { return this._s.width || 1920; });
 __getter(CompItem.prototype, "height", function () { return this._s.height || 1080; });
 CompItem.prototype.openInViewer = function () { S.log.push(["viewer", this._s.id]); };
@@ -186,6 +197,16 @@ __getter(__renderQueue, "rendering", function () { return !!S.rendering; });
 /* ---------- project and app ---------- */
 var __project = {
     renderQueue: __renderQueue,
+    items: {
+        addComp: function (name, width, height, pixelAspect, duration, frameRate) {
+            S.nextId = (S.nextId || 1000) + 1;
+            var store = { id: S.nextId, type: "comp", name: name, parentId: null, selected: false,
+                          frameRate: frameRate, duration: duration, displayStartTime: 0,
+                          workAreaStart: 0, workAreaDuration: duration, width: width, height: height };
+            S.items.push(store);
+            return new CompItem(store);
+        }
+    },
     item: function (i) { return __wrap(S.items[i - 1]); },
     itemByID: function (id) { var store = __item(id); return store ? __wrap(store) : null; },
     importFile: function (options) {
