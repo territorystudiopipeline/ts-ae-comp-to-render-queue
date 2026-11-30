@@ -1,44 +1,48 @@
 # Plan: render queue tool as a rez package, published through AYON
 
-Status: **proposal, for review**. Nothing here is built yet except the pieces marked *(exists)*,
-which are on the `AyonConversion` branch and will move into the new layout.
+Status: **agreed direction; one decision open (D4)**. Nothing here is built yet except the pieces
+marked *(exists)*, which are on the `AyonConversion` branch and will move into the new layout.
 
 ## 1. Goals
 
 1. **Core code and versioning live in one rez package.** Switching to another version of the tool
    (a new release, a rollback, a developer build) means asking rez for a different version. It
    doesn't mean rebuilding AYON addons.
-2. **The AYON entry point is thin and rarely changes.** It only finds the rez package, registers its
-   plug-ins and adds a button. New tool versions don't touch it.
+2. **The AYON entry point is thin and rarely changes.** It only adds a button and turns off AYON's
+   own creator. The rez environment comes from the studio's `ayon-launch-environment` addon.
 3. **The tool replaces AYON's After Effects `render` creator.** It sets up render queue items
    (presets, output paths, frame ranges) and creates the instances the AYON Publisher publishes.
-4. **Every render has its own context.** An artist working at sequence level can render comps for
-   individual shots, and each render publishes to its shot (folder and task) correctly.
+4. **Renders stay in the work file's context; each one publishes to its own context.** An artist
+   working at sequence level renders into the sequence's work area as today. Each render is
+   published to the shot (folder and task) its naming points to.
 5. **Keep what artists have today.** That includes local renders with live progress, our own
    Deadline submission and job monitoring, work-area frame ranges, and the studio output templates.
+6. **AYON only.** v2 has no Toolkit launcher. Toolkit projects keep using `v1.4.x`, which
+   ts-config-default2 pins by git tag.
 
 ## 2. The template: how scene_fx_manager is built
 
 | scene_fx_manager | What we take from it |
 |---|---|
-| `package.py`: `requires = ["QtPy", "~ts_logger", "~ts_qt_utils"]`; `commands()` adds `{root}/src` to `PYTHONPATH` and sets `SCENE_FX_MANAGER_ROOT` | the same shape, plus the AYON variables in section 4 |
+| `package.py`: `requires = ["QtPy", "~ts_logger", "~ts_qt_utils"]`; `commands()` adds `{root}/src` to `PYTHONPATH` and sets `SCENE_FX_MANAGER_ROOT` | the same shape, plus the AYON variables in section 3.4 |
 | `CMakeLists.txt` with `RezBuild`: `rez_install_python` for `src/*.py`, `rez_install_files` for `*.jsx/*.qss/*.json` and `bin/` | the same, plus `presets/*.aep` and `ayon_plugins/` |
 | `version = '<version>'`, filled in by the release tool; `__version__` in the package | the same |
 | layers: `ui → services → engine → host`; `tests/test_architecture.py` checks the UI never touches the host and the core never imports Qt or sgtk | the same rules, plus "only `integrations/ayon` imports `ayon_*`" |
 | `host/base.py` contract, `host/memory.py` for tests and demos, `host/aftereffects/` with **one ES3 JSX library** run by `jsx_runner.py` (`AfterFX.com -ro`, result returned as a JSON file) | the same, with a second transport through AYON's stub (section 3.3) |
 | `tests/ae_mock/` (a mock After Effects object model) and `test_aftereffects_jsx.py`, which runs the real JSX under Duktape | reuse it for the render queue JSX |
 | `ui/qtbinding.ensure_binding()`: QtPy uses the Qt binding already loaded in the process | required: inside AYON the window runs in AYON's Python, which already has its own Qt binding |
-| `toolkit_app.py` plus a separate thin Toolkit wrapper repo (`ts-scene-fx-manager`) | becomes `integrations/ayon/` plus a separate thin AYON entry point (section 4) |
+| `toolkit_app.py` plus a thin Toolkit wrapper repo | **not carried over** (AYON only); `integrations/ayon/` takes its place |
 
 ## 3. Repo 1: the rez package (this repo, restructured)
 
 ### 3.1 Name and versioning
 
-- Rez package `ae_render_queue` (**decision D1**: the name). The repo can keep its name.
-- Version tags `v2.0.0` and up. `v1.4.x` stays the Toolkit app: ts-config-default2 pins
-  `v1.4.0` from git, so restructuring `AyonConversion` doesn't affect it.
-- `ae_render_queue.__version__` is shown in the window title and logged at launch, so support can
-  see which version an artist ran.
+- **Rez package and Python package: `ts_ae_comp_to_render_queue`** (D1). This is the current name
+  with underscores: rez package names can't contain hyphens, because a hyphen separates the name from
+  the version in a request (`name-1.2`). The repo keeps its name.
+- Version tags `v2.0.0` and up. `v1.4.x` stays the Toolkit app.
+- `ts_ae_comp_to_render_queue.__version__` is shown in the window title and logged at launch, so
+  support can see which version an artist ran.
 
 ### 3.2 Layout
 
@@ -47,28 +51,29 @@ package.py
 CMakeLists.txt
 README.md
 docs/            ARCHITECTURE.md, AYON.md (setup, settings), SETTINGS.md, this plan
-config/          ae_render_queue.example.json
+config/          ts_ae_comp_to_render_queue.example.json
 presets/         *.aep output module presets           (from hooks/render_presets/)
 ayon_plugins/
-  create/create_ae_render_queue.py     one line: from ae_render_queue.integrations.ayon.creator import RenderQueueCreator
+  create/create_ts_render_queue.py     one line: from ts_ae_comp_to_render_queue.integrations.ayon.creator import RenderQueueCreator
   publish/collect_render_queue_frame_range.py  (exists; moves here)
-  publish/validate_render_context.py   (new, section 6.4)
-src/ae_render_queue/
+  publish/collect_publish_context.py   (new, section 6.3)
+  publish/validate_publish_context.py  (new, section 6.3)
+src/ts_ae_comp_to_render_queue/
   __init__.py      __version__
-  model.py         RenderItem, OutputModule, FrameRange, ItemContext: plain data
+  model.py         RenderItem, OutputModule, FrameRange, PublishContext: plain data
   settings.py      + settings_defaults.json            (exists)
-  output_paths.py                                      (exists; takes per-item template data)
+  output_paths.py                                      (exists)
+  naming.py        publish context from comp / file naming (section 6.1)
   host/
     base.py        contract: snapshot(), apply(batch), render_local(), render_status(), save(), copy_project()
     memory.py      in-memory render queue for tests and the demo
     aftereffects/
       host.py
-      transports.py   AfterFXComTransport (AfterFX.com -ro) and AyonStubTransport (stub.run_jsx_file)
+      transports.py   AyonStubTransport (stub.run_jsx_file) and AfterFXComTransport (AfterFX.com -ro)
       jsx/render_queue_ae.jsx   ES3: queue snapshot, apply batch, render, manifests
   services/
     session.py     the only object the UI holds
     planner.py     rows + settings -> a batch of host ops + output paths (preview before apply)
-    context.py     item contexts: defaults, auto-match by comp name, scope rules (section 6)
     local_render.py   (from render_monitor.py)
     deadline/      submit.py, monitor.py (from dialog.py and deadline_monitor.py)
     publish.py     instance plan (from ayon_publish.py, exists)
@@ -76,11 +81,14 @@ src/ae_render_queue/
     ayon/          the only code that imports ayon_core / ayon_api / ayon_aftereffects
       launch.py    show(): called by the panel button
       creator.py   RenderQueueCreator (section 5)
-      context.py   folders, tasks, template data, project attributes (render pool) from AYON
+      context.py   work file context, template data, folder and task lookups, project attributes
       picker.py    context picker widget, built on ayon_core.tools.utils folder and task widgets
   ui/              dialog, widgets, theme, qtbinding (from python/app/ui and dialog.py)
-tests/             pytest: settings, paths, planner, context, JSX against the mock, architecture rules
+tests/             pytest: settings, paths, naming, planner, JSX against the mock, architecture rules
 ```
+
+These are removed: `app.py`, `info.yml`, the SGTK `hooks/` folder (the presets move to
+`presets/`), and `azure-pipelines.yml` (Shotgun's CI template).
 
 `dialog.py` (about 4,000 lines) is split up along the way. After Effects calls and Deadline calls
 move into `host/` and `services/`, and the window keeps only widgets and their signal wiring.
@@ -93,7 +101,7 @@ There's one JSX library and one request/response format, with two ways of runnin
 | Transport | How it runs | Used where |
 |---|---|---|
 | `AyonStubTransport` | `get_stub().run_jsx_file(script)` over AYON's websocket; no process start-up | inside AYON (default) |
-| `AfterFXComTransport` | `AfterFX.com -ro script` on a worker thread (scene_fx_manager / camxchange runner) | CLI, tests, the Toolkit fallback, and when the AYON panel isn't connected |
+| `AfterFXComTransport` | `AfterFX.com -ro script` on a worker thread (scene_fx_manager / camxchange runner) | tests against a real AE, the command line, and when the AYON panel isn't connected |
 
 Both run the same generated script: the library, plus one call with the request embedded as JSON.
 The script writes its result to a JSON file. Calls are coarse:
@@ -107,29 +115,31 @@ The script writes its result to a JSON file. Calls are coarse:
 ### 3.4 `package.py`
 
 ```python
-name = "ae_render_queue"
+name = "ts_ae_comp_to_render_queue"
 version = "<version>"
 requires = ["~QtPy", "~ts_logger", "~ts_qt_utils"]      # weak: see risk R3
 private_build_requires = ["python-3.9+"]
 
 def commands():
     env.PYTHONPATH.append("{root}/src")
-    env.AE_RENDER_QUEUE_ROOT = "{root}"
+    env.TS_AE_COMP_TO_RENDER_QUEUE_ROOT = "{root}"
     env.PYBLISHPLUGINPATH.append("{root}/ayon_plugins/publish")
-    env.TS_AYON_CREATE_PATHS.append("{root}/ayon_plugins/create")     # read by the studio addon
-    env.TS_AYON_AE_TOOLS.append("Render Queue...=ae_render_queue.integrations.ayon.launch:show")
+    env.TS_AYON_CREATE_PATHS.append("{root}/ayon_plugins/create")
+    env.TS_AYON_AE_TOOLS.append("Render Queue...=ts_ae_comp_to_render_queue.integrations.ayon.launch:show")
 ```
 
-The last two variables are the entire contract with the AYON side (section 4). Another studio tool,
-such as scene_fx_manager, adds itself to the panel the same way, with one line in its own `package.py`.
+The last two variables are the whole contract with the AYON side (section 4). Another studio tool,
+such as scene_fx_manager, adds itself to the panel the same way, with one line in its own
+`package.py`.
 
-## 4. Repo 2: the AYON entry point
+## 4. The AYON side
 
 ### 4.1 What has to happen inside AYON
 
-1. **Get the rez environment into the After Effects launch.** AYON starts After Effects and its own
-   Python host process. That process imports our code, so `PYTHONPATH` and the variables above must
-   be in the launch environment.
+1. **The rez environment in the After Effects launch.** This is **handled by
+   `ayon-launch-environment`** (D3), the studio addon that starts After Effects inside a rez
+   resolve. Our package only has to be in its After Effects request. That addon is owned and changed
+   separately; this project makes no changes to it.
 2. **Register our creator.** AYON registers creator paths at host install, from the host addon and
    from any addon that implements `IPluginPaths.get_create_plugin_paths(host_name)`.
    `PYBLISHPLUGINPATH` covers publish plug-ins but not creators.
@@ -138,81 +148,50 @@ such as scene_fx_manager, adds itself to the panel the same way, with one line i
    `ExtensionBundleVersion`; the launch hook reinstalls it when that version changes.
 4. **Turn off AYON's own `render` creator.** Its settings have no `enabled` switch today.
 
-### 4.2 Options
+### 4.2 The `ayon-aftereffects` fork
 
-| | A. Fork ayon-aftereffects only | B. Studio addon only | **C. Small fork + studio addon** |
-|---|---|---|---|
-| rez into the launch | in the fork's launch hook | studio addon prelaunch hook | studio addon prelaunch hook |
-| creator path | fork reads `TS_AYON_CREATE_PATHS` | `IPluginPaths` | `IPluginPaths` |
-| panel button | yes | **no** (Publisher > Create only) | yes |
-| disable AYON's render creator | yes | no | yes (fork) |
-| per-project tool versions in AYON settings | awkward | yes | yes |
-| upstream updates | every studio change must be merged again | none | small, generic patch; can be offered upstream |
-
-**Recommendation: C.** It gives two thin repos, and neither of them holds tool code.
-
-**`ayon-aftereffects` fork** (`territorystudiopipeline/ayon-aftereffects`, tracking ynput):
+`territorystudiopipeline/ayon-aftereffects`, tracking ynput, with one small generic patch:
 
 - **Panel:** a "Studio tools" section built at panel load from a new route, `get_studio_tools`. It
   lists the `TS_AYON_AE_TOOLS` entries (`label=module:function`). A second route,
   `studio_tool_route(id)`, imports the module and calls the function on the main thread. The `.zxp`
   is rebuilt once, and adding later tools needs no panel change.
 - **Creator settings:** `enabled` added to `CreateRenderPlugin`.
+- **Creator paths, if `ayon-launch-environment` doesn't register them:** `install()` registers paths
+  from `TS_AYON_CREATE_PATHS` (about five lines).
 - **Versioning:** the addon version is upstream's version plus a studio suffix. Rebasing on each
   ynput release is the cost; keeping the patch generic keeps that small, and it can be offered upstream.
 
-**Studio addon: `territorystudiopipeline/ayon-launch-environment`** (decision D2, answered). It's
-the studio's AYON addon for launch environments, and it's owned and changed separately from this
-project. **This project makes no changes to it.** The items below are *suggested additions* for its
-owners. They're kept generic (nothing render-queue-specific), so any rez-packaged tool can use them
-the same way.
+### 4.3 Suggestions for `ayon-launch-environment` (not changed by this project)
 
-- **Suggested: rez environment in the launch.** A prelaunch hook that resolves the rez requests set
-  for the app being launched and merges that environment into the launch environment. It may already
-  do this, or plan to; see D3.
-- **Suggested: plug-in paths from the environment.** `IPluginPaths` returning create (and load)
-  paths for a host from `TS_AYON_CREATE_PATHS` (and `TS_AYON_LOAD_PATHS`) in the launch environment.
-  Publish paths already work through `PYBLISHPLUGINPATH` with no addon change.
-- **Suggested: settings, with studio and project overrides.**
-  - the rez requests per app, e.g. `["ae_render_queue-2.1", "ts_qt_utils"]`;
-  - optional per-package settings overrides: a mapping of environment variable to JSON written
-    to a file at launch, e.g. `TS_COMP_TO_RQ_SETTINGS`;
-  - a developer override: an extra rez packages path, or `TS_REZ_REQUEST_OVERRIDE` in the
-    environment.
+These are optional and generic. Everything in this plan also works without them, using the
+fallbacks shown.
 
-**If those suggestions aren't taken up:**
-
-| Need | Fallback |
+| Suggestion | Fallback without it |
 |---|---|
-| rez environment in the launch | whatever mechanism already puts the AE rez resolve into AYON launches (D3); otherwise this blocks the AYON route |
-| creator path registration | the ayon-aftereffects fork's `install()` registers paths from `TS_AYON_CREATE_PATHS` (about five more lines in the fork) |
-| per-project tool settings | the rez package defaults, plus an optional project JSON file on disk named by `TS_COMP_TO_RQ_SETTINGS` (the same mechanism, set by hand) |
-| render pool per project | an AYON project attribute (D7) |
+| `IPluginPaths` returning create (and load) paths for a host from `TS_AYON_CREATE_PATHS` (and `TS_AYON_LOAD_PATHS`) in the launch environment | the fork registers them (4.2) |
+| per-project tool settings overrides, written to a JSON file at launch, e.g. `TS_COMP_TO_RQ_SETTINGS` | rez package defaults, plus an optional project JSON file named by `TS_COMP_TO_RQ_SETTINGS` |
+| a developer override for the rez request | whatever developer workflow the addon already has |
 
-### 4.3 Switching versions
+### 4.4 Switching versions
 
 | Who | How |
 |---|---|
-| Release | `rez release` v2.1.0, then change the request wherever the After Effects rez request is set (ayon-launch-environment settings, if the suggestion is taken up). It applies at the next After Effects launch. |
-| One project | project override of the request (pin, or try a release candidate) |
+| Release | `rez release` v2.1.0, then change the After Effects request in `ayon-launch-environment`. It applies at the next After Effects launch. |
+| One project | project override of that request (pin, or try a release candidate), if the addon supports overrides |
 | Rollback | set the request back; the previous package is still installed |
-| Developer | point the override at a local `rez build --install` path |
+| Developer | a local `rez build --install` path in the resolve |
 
-An AYON bundle change is only needed when one of the two entry-point repos changes, which should
-be rare.
-
-**Decision D3:** does After Effects already start inside a rez resolve at the studio (for example
-`ts_aftereffects`)? If it does, the prelaunch hook only adds our package to that request rather
-than building the environment itself.
+An AYON bundle change is only needed when the fork changes, which should be rare.
 
 ## 5. The creator that replaces AYON's
 
 `RenderQueueCreator` lives in `integrations/ayon/creator.py`; the plug-in file in
-`ayon_plugins/create/` only imports it.
+`ayon_plugins/create/` only imports it. (AYON discovers any creator class a plug-in file imports.)
 
 **Identity**
 
-- `identifier = "ae_render_queue"`, label "Render (Render Queue tool)".
+- `identifier = "ts_render_queue"`, label "Render (Render Queue tool)".
 - `product_base_type = product_type = "render"`, so AYON's After Effects publish chain still applies:
   - `CollectAERender`, `ValidateRenderQueue` and `CollectExistingFrames`;
   - `ValidateRenderedFiles`, review and integration.
@@ -224,127 +203,152 @@ than building the environment itself.
 
 ```
 members            [comp_id]
-folderPath, task   the item's own context (section 6)
+folderPath, task   the publish context (section 6)
 creator_attributes render_target = "frames", mark_for_review
-ae_render_queue    {preset, frame_mode, use_comp_name, output_paths, settings_version}
-publish_attributes ValidateInstanceInContext: active = False   (section 6.4)
+ts_render_queue    {preset, frame_mode, use_comp_name, output_paths, context_source, settings_version}
+publish_attributes ValidateInstanceInContext: active = False   (section 6.3)
 ```
 
-**One instance per managed render queue item.** The instance is the record of that item's context
-and settings, and it exists whether or not the item will be published.
+`context_source` is `naming`, `picked` or `workfile`, so the Publisher plug-ins know whether an
+artist chose the context on purpose.
 
-- **The "Publish with AYON" tick in the tool is the instance's `active` flag.** Artists see the same
-  tick in the Publisher.
-- Nothing else needs to store per-item context; the render queue comment stays reserved for the
-  Deadline job tag.
-- **Decision D4:** keep this, or create instances only for ticked items and store the context
-  elsewhere. That would mean fewer Publisher rows, at the cost of a second store.
+**Product names** always include the comp (`{composition}`), as AYON's creator does for
+several comps. Two comps publishing to the same shot then never produce the same product.
+
+**Instances per item (D4, open).** The proposal is one instance per render queue item the tool
+manages, with the "Publish with AYON" tick as the instance's `active` flag. The alternative is
+instances only for ticked items. That gives fewer Publisher rows, but per-item settings for unticked
+items then need another place to live.
 
 **Methods**
 
 - `create()` (Publisher > Create, for the selected comps): adds and configures render queue items
-  with the defaults or the pre-create values (preset, frame mode, context), then imprints. It calls
-  the same `services` code the window uses.
+  with the defaults or the pre-create values (preset, frame mode), resolves the publish context from
+  naming, then imprints. It calls the same `services` code the window uses.
 - `collect_instances()`: our identifier only.
-- `update_instances()`: re-imprints. If the context or preset changed in the Publisher, it recomputes
-  the output path through `services`.
+- `update_instances()`: re-imprints. If the preset or frame mode changed in the Publisher, it
+  reapplies the render queue item through `services`.
 - `remove_instances()`: removes the metadata, and optionally the render queue item.
-- `get_dynamic_data()`: `{composition}` in product names, as AYON's creator does.
+- `get_dynamic_data()`: `{composition}` in product names.
 
 **Through the window.** The window doesn't imprint itself. It goes through a `CreateContext` and this
 creator (`ctx.create` for new items, attribute changes plus `ctx.save_changes()` for existing ones).
 That way the window and the Publisher run the same code.
 
 **Retiring AYON's creator.** Set `enabled: false` (the fork setting) in the After Effects settings
-of projects that use the tool. Existing `render` instances made by AYON's creator get a
-`ProductConvertorPlugin` that offers to convert them (**decision D5**: needed? only if projects
-already published with AYON's creator).
+of projects that use the tool. Existing instances made by AYON's creator are **not converted** (D5).
+Once AYON's creator is off, nothing loads those instances, so the Publisher reports them until
+they're removed. That only matters for work files that already used AYON's render creator. If a
+pilot project turns some up, the Publisher's remove action is enough, or a convertor can be added then.
 
-## 6. Context picker (sequence-level work, shot-level publishes)
+## 6. Publish context (sequence-level work, shot-level publishes)
 
-### 6.1 In the window
+**Renders stay in the work file's context (D6).** Output paths are built from the work file's
+template data, exactly as today, so a sequence work file renders into the sequence's
+`_work/aftereffects/renders/...`. Only the **publish** context changes per item.
 
-- Each row gets **Context**: folder plus task, defaulting to the work file's context.
-- **Picker:** a dialog built on `ayon_core.tools.utils` folder and task widgets, so it looks and
-  filters like AYON's.
-- **Scope:** by default the picker shows the work file's folder and the folders under it (a sequence
-  and its shots). A setting allows any folder.
-- **Bulk set:** setting the context on several selected rows works like the other columns.
-- **Auto-match by comp name:** a settings list of regular expressions, for example
-  `^(?P<folder>sh\d{3,4})` matches `sh010_comp_main` to the shot `sh010` under the current sequence.
-  A **Match contexts** button applies it to the selected rows. An unmatched row keeps its context and
-  shows a warning tag.
-- **Task:** by default the task with the work file's task name on the target folder. If that task is
-  missing, the row asks for one; it never guesses.
+### 6.1 Resolving the context from naming
 
-### 6.2 Output paths per item
+`naming.py` holds settings-driven rules that turn a comp name into a folder (and optionally a task):
 
-`output_paths.build_output_path` (exists) already takes template data. Each row's template data
-comes from its own context: `get_template_data_with_names(project, folder_path, task, "aftereffects")`
-plus the Anatomy roots, cached per context.
+```json
+"publish_context": {
+    "rules": [
+        {"pattern": "^(?P<folder>sh\\d{3,4})(?:_|$)", "scope": "children"},
+        {"pattern": "^(?P<folder>sq\\d{3})_(?P<shot>sh\\d{3,4})", "scope": "project"}
+    ],
+    "default_task": "{workfile_task}",
+    "fallback": "workfile"
+}
+```
 
-With the default templates, a shot render from a sequence work file lands in **the shot's**
-`_work/aftereffects/renders/<name>/v###/...`, as if it had been made in the shot. `{name}` and
-`{version}` still come from the work file. Render scene copies follow the same rule.
+- The comp name is what the output file is named after (`{ae_comp_name}_v###`), so "the file
+  naming" and "the comp naming" are the same rule. Using the comp name means the context is known
+  before anything is rendered.
+- `scope: children` looks for the folder under the work file's folder (a sequence's shots). Other
+  scopes are `siblings` and `project`.
+- The task is the work file's task name on the target folder. If that task doesn't exist there, the
+  item is flagged; nothing guesses.
+- No match means the work file's context (`fallback`), shown with a warning tag.
 
-**Decision D6:** render into the shot's work area (as above), or keep everything under the
-sequence's work area and only publish to the shot.
+### 6.2 Where the context is resolved: in the tool, checked in the collector
 
-### 6.3 Deadline
+The context could be resolved only by a publish collector at publish time. **Resolving it in the
+tool when the instance is made, and checking it again at publish, works better:**
 
-Job name and batch include the item's folder (e.g. `sq010/sh010 - comp_main_v012`). Pool, group and
-the other defaults stay per project. The output directory is the item's own path, so nothing else
-changes.
+| | Only in the collector | **In the tool, checked in the collector** |
+|---|---|---|
+| Publisher shows the right shot before publishing | no: it shows the work file's context until collection | yes |
+| artist can correct a wrong match | no | yes (the window's context picker, or the Publisher's context field) |
+| comps with no shot in the name | silently publish to the work file's context | flagged when the instance is made |
+| a comp renamed after the instance was made | picked up | flagged by the validator (section 6.3) |
 
-### 6.4 Publishing
+The picker in the window (a dialog built on `ayon_core.tools.utils` folder and task widgets) is for
+corrections and for comps whose names don't follow the rules. **Match contexts** reapplies the
+naming rules to the selected rows.
+
+### 6.3 Publishing
 
 AYON's collectors already read `folderPath` and `task` per instance, so each render integrates into
-its shot's product. Three things need care:
+its shot's product. Our plug-ins:
 
-1. **Validate Instance In Context** (After Effects, optional) fails any instance whose context isn't
-   the work file's. Our creator sets it inactive on each instance, and **`ValidateRenderContext`**
-   (ours) checks the rule we actually want:
-   - the folder exists;
-   - the task exists on it;
-   - the folder is within the allowed scope.
-2. **Frame range:** `ValidateSceneSettings` compares with the instance's folder attributes, but its
-   timeline check is skipped by default (`skip_timelines_check = [".*"]`). Keep that skipped, or add
-   a per-shot check later. Our frame-range collector (exists) publishes the rendered range.
-3. **Product version:** the work file version is used for the product version. A shot product that
+1. **`CollectPublishContext`** (before AYON's render collector) re-runs the naming rules on the comp
+   name. For instances whose `context_source` is `naming`, it updates the context if the comp was
+   renamed. It also refreshes `folderEntity` and `taskEntity` on the instance.
+2. **`ValidatePublishContext`** fails clearly if the folder or task doesn't exist, or if a `picked`
+   context disagrees with the naming (the artist confirms or re-picks). It replaces After Effects'
+   **Validate Instance In Context**, which fails any instance outside the work file's context; our
+   creator sets that one inactive per instance.
+3. **Frame range:** `ValidateSceneSettings` compares with the instance's folder attributes, but its
+   timeline check is skipped by default (`skip_timelines_check = [".*"]` in the server defaults).
+   Our frame-range collector (exists) publishes the rendered range.
+4. **Product version:** the work file version is used for the product version. A shot product that
    already has v012 from another work file would clash (**risk R5**). This needs testing against the
    studio's "follow workfile version" setting before go-live.
+
+### 6.4 Paths stay unique
+
+Several shots' renders now share the sequence's render area. The planner refuses to apply when two
+items would write to the same output path (the same comp-less file name, for example). When an item's
+publish context isn't the work file's, it turns on "use comp name" for that item.
+
+### 6.5 Deadline
+
+Job name and comment include the publish context (e.g. `sq010/sh010 - comp_main_v012`). Pool, group
+and the other defaults stay per project. Output paths are unchanged, so nothing else changes.
 
 ## 7. Settings
 
 | What | Where | Why |
 |---|---|---|
-| Defaults (presets, movie formats, templates, Deadline defaults, context rules) | `settings_defaults.json` in the rez package (exists) | versioned with the code that reads them |
-| Studio and project overrides | studio addon settings, written to a JSON file at launch (`TS_COMP_TO_RQ_SETTINGS`, exists) | per-project overrides with history in AYON; no files to edit on disk |
-| Render pool per project (was `sg_ae_render_pool`) | project attribute or a studio addon project setting (**decision D7**) | artists don't edit it |
+| Defaults (presets, movie formats, templates, Deadline defaults, naming rules) | `settings_defaults.json` in the rez package (exists) | versioned with the code that reads them |
+| Studio and project overrides | a JSON file named by `TS_COMP_TO_RQ_SETTINGS` (exists), from `ayon-launch-environment` if it takes up the suggestion, or a project file | per-project overrides without code changes |
+| **Render pool per project** (was ShotGrid `sg_ae_render_pool`) | **AYON project attribute** (D7), proposed name `aeRenderPool` (scope: project, type: string). An AYON admin creates it in the server's attribute settings. | read with `ayon_api.get_project(name)["attrib"]`; when it isn't set, the settings default is used |
 | Per-user UI state (column widths, last Deadline choices) | QSettings, as now | unchanged |
 
 ## 8. Testing
 
 - **Unit tests (pytest, no After Effects):**
-  - settings, output paths and planner;
-  - context auto-match and scope;
+  - settings, output paths and planner (including the unique-path check);
+  - naming rules, scopes and fallback;
   - instance plan;
   - frame-range collector *(some exist)*.
 - **JSX tests:** extend scene_fx_manager's `ae_mock` with the render queue (items, output modules,
   time span, status, `renderAsync`). Run the real `render_queue_ae.jsx` under Duktape. Check it stays
   ES3.
-- **AYON tests (no After Effects):** a fake stub and a fake `CreateContext` for the creator; real
-  pyblish discovery of the plug-ins (as already checked for the frame-range collector).
+- **AYON tests (no After Effects):** a fake stub, fake folder and task lookups, and a fake
+  `CreateContext` for the creator and the context plug-ins; real pyblish discovery of the plug-ins
+  (as already checked for the frame-range collector).
 - **Architecture tests:**
   - the UI doesn't touch the host;
   - no `ayon_*` imports outside `integrations/ayon`;
-  - no Qt imports in the core.
+  - no `sgtk` or Qt imports in the core.
 - **Manual checklist in After Effects with AYON:**
   - launch from AYON, and confirm the panel button opens the tool;
   - apply and render locally (work area);
   - submit to Deadline;
-  - shot contexts from a sequence work file;
-  - publish existing frames for two shots;
+  - from a sequence work file, render comps named for two shots plus one with no shot in its name;
+  - publish existing frames, and check the products land on the right shots;
   - check versions and paths in AYON;
   - roll back to the previous package version and repeat a render.
 
@@ -352,39 +356,39 @@ its shot's product. Three things need care:
 
 | Phase | Deliverable | Done when |
 |---|---|---|
-| 0. Decisions and spikes | answers to D1–D7; spikes S1–S4 (section 10) | spike results recorded here |
-| 1. Rez package skeleton | layout, `package.py`, CMake, move the existing modules, tests run, `rez build` works | `rez env ae_render_queue -- python -m pytest` passes |
+| 0. Spikes | S1, S3, S4 (section 10); D4 | results recorded here |
+| 1. Rez package skeleton | layout, `package.py`, CMake, existing modules moved, SGTK files removed, tests run | `rez build` works and the tests pass in a rez environment |
 | 2. After Effects host | JSX library, both transports, mock tests, local render monitor on the new host | queue snapshot, apply and render work in After Effects through `AfterFX.com` |
-| 3. Services and UI port | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end outside AYON (`python -m ae_render_queue`) |
-| 4. AYON integration | creator, context picker, per-item paths, publish plug-ins, `launch.show()` | the creator works from the Publisher with the Script Editor as the launcher |
-| 5. Entry points | fork (panel and `enabled`); ayon-launch-environment changes as agreed with its owners (or the fallbacks in 4.2) | button opens the tool in a test bundle; version switching works |
+| 3. Services and UI port | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end against After Effects outside AYON |
+| 4. AYON integration | creator, naming rules, context picker, publish plug-ins, render pool attribute, `launch.show()` | the creator works from the Publisher with the Script Editor as the launcher |
+| 5. Entry point | fork (panel, `enabled`, creator paths if needed); package added to the After Effects request in `ayon-launch-environment` (by its owners) | button opens the tool in a test bundle; version switching works |
 | 6. Pilot | one project, AYON's render creator off, checklist run by an artist | sign-off |
-| 7. Roll-out and clean-up | docs, convertor if needed, Toolkit-era code removed from `main` | |
+| 7. Roll-out | docs, `main` updated, v2.0.0 released | |
 
-Phases 2 and 3 don't depend on AYON, so they can run while the AYON-side decisions are made.
+Phases 1–3 don't depend on AYON, so they can start now.
 
 ## 10. Risks and spikes
 
 | | Risk | Spike / mitigation |
 |---|---|---|
 | S1 | `stub.run_jsx_file` from the Qt main thread: does it block the window during long batches, and can `renderAsync` with polling work through it? | Measure with a 50-item apply and a local render. If it blocks, run the call on a worker thread with the same local event loop the AfterFX.com runner uses. |
-| S2 | Rez resolve from the AYON launcher's Python: is the rez API or the `rez` command available on artist machines? | Prototype the prelaunch hook; fall back to `rez env ... -- python -c "dump env"`. |
 | S3 | Does a `.zxp` signed by the studio install and load on locked-down machines? | Build and sign once, install through the existing hook on a test machine. |
 | S4 | `CreateContext` created from the window while the Publisher is open: stale instances? | The window refreshes its own context before each change; the Publisher needs Refresh. Document it, or emit an event the Publisher listens to. |
-| R3 | `QtPy` from rez shadowing AYON's `qtpy` (rez paths come first on `PYTHONPATH`) | Weak requirement (`~QtPy`) not requested in the AYON resolve; `ensure_binding()` at launch. |
+| R3 | `QtPy` from rez shadowing AYON's `qtpy` (rez paths come first on `PYTHONPATH`) | Weak requirement (`~QtPy`) not requested in the After Effects resolve; `ensure_binding()` at launch. Worth checking with `ayon-launch-environment`'s owners. |
 | R4 | AYON After Effects collection re-queues Done items (`getRenderInfo`) | Read the time span before (exists); the window treats re-queued copies as the same item (match by comp and output path). |
 | R5 | Product version clashes when several work files publish to one shot | Test with the studio's versioning settings in phase 4; if needed, publish the next version instead of the work file version for shot contexts. |
 | R6 | AYON folder paths don't mirror the disk layout the templates assume | Confirm before phase 4 (see the README's mapping assumptions). |
+| R7 | Comp naming isn't consistent enough for the rules | The rules are settings; unmatched comps are flagged, not guessed; the picker covers the rest. |
 
-## 11. Decisions needed
+## 11. Decisions
 
-| | Decision | Proposal |
+| | Decision | Answer |
 |---|---|---|
-| D1 | rez package name | `ae_render_queue` |
-| D2 | studio addon: new repo or an existing one | **answered:** `ayon-launch-environment` (owned separately; suggestions only, section 4.2) |
-| D3 | does After Effects already launch inside a rez resolve? | if yes, extend that request; if no, the studio addon builds it |
-| D4 | one instance per managed item (tick = active), or only for ticked items | one per item |
-| D5 | convert existing AYON `render` instances | only if projects already used AYON's creator |
-| D6 | shot renders in the shot's work area, or the sequence's | the shot's (matches Toolkit-era paths) |
-| D7 | where the render pool is set per project | studio addon project setting |
-| D8 | keep a Toolkit launcher in v2 | no: v1.4.x stays on its tag for Toolkit projects |
+| D1 | rez package name | `ts_ae_comp_to_render_queue` (the current name; rez doesn't allow hyphens) |
+| D2 | studio addon | `ayon-launch-environment` (owned separately; suggestions only) |
+| D3 | rez environment for After Effects | `ayon-launch-environment` starts After Effects inside a rez resolve |
+| D4 | one instance per managed item (tick = active), or only for ticked items | **open**; proposal: one per item |
+| D5 | convert existing AYON `render` instances | no (section 5) |
+| D6 | where renders go | the work file's context; the publish context comes from naming (section 6) |
+| D7 | render pool per project | AYON project attribute, proposed `aeRenderPool` |
+| D8 | Toolkit launcher in v2 | removed; Toolkit projects stay on `v1.4.x` |
