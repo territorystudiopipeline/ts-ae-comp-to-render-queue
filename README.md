@@ -153,29 +153,36 @@ Use Comp Name: `X:/<project>/shots/sq010/sh010/_work/aftereffects/renders/comp/v
 
 ## Publishing with AYON (in progress)
 
-The tool renders (locally or on Deadline) to the template paths above. The AYON Publisher then
-publishes those files as **existing frames** (render target `frames`). Publishing stays a manual
-step after the render. Plan phase 4 replaces AYON's After Effects render creator with the tool's own,
-including a publish context per item (a shot, from a sequence work file).
+The tool renders (locally or on Deadline) to the template paths above, and keeps one AYON publish
+instance per render queue item. The AYON Publisher publishes the files already rendered at each
+item's output path (render target **Use existing frames**). Publishing stays a manual step after
+the render.
 
-- `services/publish.py` decides which comps need an instance; `integrations/ayon/publish.py`
-  creates or updates them. Every render queue item the tool manages gets an instance; "Publish with
-  AYON" is the instance's active flag (not wired into the window yet).
-- `ayon_plugins/publish/collect_render_queue_frame_range.py`: AYON takes the frame range from the
-  comp, but most renders use the work area. These plug-ins publish the render queue item's
-  Time Span instead, with no handles, for `frames` instances.
-
-Until the tool's own creator replaces AYON's, change these After Effects settings
-(`aftereffects/create/RenderCreator`):
-
-- `rename_comp_to_product_name`: off. Otherwise creating an instance renames the comp.
-- `force_setting_values`: off. Otherwise creating an instance resets the comp's frame range and
-  resolution from the AYON folder.
+- **The creator** (`integrations/ayon/creator.py`, identifier `ts_render_queue`) replaces
+  ayon-aftereffects' render creator. Its product base type is `render`, so AYON's After Effects
+  publish plug-ins handle its instances. It reads the same project settings as AYON's creator
+  (`aftereffects/create/RenderCreator`): the product types offered are `product_type_items`
+  (Graphics, Slap Comp, PreComp; the first is the default), plus `mark_for_review` and
+  `default_variants` (`Main` when empty). The `enabled` switch there only turns off AYON's creator.
+  `ayon_plugins/create/create_ts_render_queue.py` is the file AYON discovers.
+- **Product names** come from AYON's product name profiles, for each instance's own folder and task
+  (`GFX_{Composition}_`, `SLAP_{folder[name]}_slap`, `PRC_{folder[name]}_{variant}`).
+- **Publish context:** renders stay in the work file's context; each item publishes to the context
+  its comp name points at (`publish.naming` setting: `sh010_comp` in a sequence work file publishes to
+  the shot `sh010` under it, on the work file's task). No match: the work file's context. The window
+  will let artists pick another context (phase 4, part 2).
+- **Two items, one product** (e.g. two Slap Comps on one shot): refused when instances are synced (the
+  instance is left inactive) and by `ValidateUniqueProducts`.
+- **Publish plug-ins** (`ayon_plugins/publish`, on `PYBLISHPLUGINPATH`):
+  - the frame range comes from the render queue item (usually the work area), not the comp;
+  - `ValidatePublishContext`: the item's folder and task exist (AYON's "instance in context" check
+    is turned off for these instances, since they publish to other contexts on purpose);
+  - `ValidateUniqueProducts`.
 
 Rules for comps published this way:
 
 - Each comp needs exactly one render queue item. AYON's Validate Render Queue rejects
-  duplicates and offers a Repair.
+  duplicates and offers a Repair. Adding comps in the window skips comps already queued.
 - Clear Finished must not remove the item before publishing. The item's output path is how the
   Publisher finds the files.
 - Collecting a publish re-queues items that are Done. That's AYON's behaviour, so expect those

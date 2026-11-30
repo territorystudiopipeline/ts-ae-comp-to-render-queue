@@ -28,6 +28,11 @@ private_build_requires = [
 def commands():
     env.PYTHONPATH.append("{root}/src")
     env.TS_AE_COMP_TO_RENDER_QUEUE_ROOT = "{root}"
-    # AYON publish plug-ins (frame range from the render queue item). pyblish reads this
+    # AYON publish plug-ins (frame range, publish context, unique products). pyblish reads this
     # variable, and AYON discovers publish plug-ins through pyblish.
     env.PYBLISHPLUGINPATH.append("{root}/ayon_plugins/publish")
+    # The tool's AYON creator, registered by ayon-launch-environment (IPluginPaths) or the
+    # ayon-aftereffects fork (docs/AYON_REZ_PLAN.md section 4)
+    env.TS_AYON_CREATE_PATHS.append("{root}/ayon_plugins/create")
+    # The panel button in the ayon-aftereffects fork: "label=module:function"
+    env.TS_AYON_AE_TOOLS.append("Render Queue...=ts_ae_comp_to_render_queue.integrations.ayon.launch:show")

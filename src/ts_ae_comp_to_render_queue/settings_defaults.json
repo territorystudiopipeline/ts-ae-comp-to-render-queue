@@ -37,6 +37,15 @@
     "deadline_port": 8081,
     "qsettings_ignore_list": ["pool"],
 
+    "publish": {
+        "naming": {
+            "rules": [
+                {"pattern": "^(?P<folder>sh\\d{3,4})(?:_|$)", "scope": "children"}
+            ],
+            "task": "{workfile_task}"
+        }
+    },
+
     "afterfx_path": "",
     "afterfx_timeout": 0,
 

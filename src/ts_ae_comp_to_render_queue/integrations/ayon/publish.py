@@ -1,56 +1,141 @@
 """
-Create or update AYON render instances for comps (the AYON side of services/publish.py).
+The AYON side of publishing (services/publish.py has the plain-Python part).
 
-The instances are made by AYON's After Effects "render" creator for now; plan phase 4 replaces it
-with the tool's own creator. Until then, turn these off in the After Effects creator settings, or
-the creator renames comps and changes their frame range and resolution:
-``rename_comp_to_product_name`` and ``force_setting_values``.
+``AyonPublisher`` is what the session uses (``session.publisher``):
+
+- ``product_types()`` / ``default_product_type()`` / ``default_review()``: from the tool's creator,
+  i.e. the project's ``aftereffects/create/RenderCreator`` settings;
+- ``workfile_context()``: the work file's folder path and task;
+- ``resolve_context(comp_name)``: the publish context from the comp name (services/naming.py),
+  looking folders and tasks up in AYON;
+- ``sync(specs)``: create, update or replace each item's instance through the tool's creator, then
+  save them into the project. Returns ``{key: {"productName", "error"}}``.
+
+Only call these on the GUI thread of the AYON After Effects host.
 """
 import logging
 
-from ...services.publish import CREATOR, TARGET, plan
+from ...services import naming
+from ...services import publish as publish_service
 
 logger = logging.getLogger(__name__)
 
 
-def publish_comps(comp_ids, variant="Main", review=True):
-    """
-    Give each comp a render instance that publishes existing frames, and save it to the project.
+class AyonPublisher(object):
+    def __init__(self, naming_settings=None):
+        from ayon_core.pipeline import get_current_context, get_current_project_name
 
-    Existing instances are switched to "frames" and re-activated. New ones are created with AYON's
-    render creator for the current folder and task, always with the comp name in the product name.
-    Only call this from the GUI thread of the AYON After Effects host.
+        self.naming_settings = naming_settings or {}
+        self.project_name = get_current_project_name()
+        context = get_current_context()
+        self._workfile = (context.get("folder_path"), context.get("task_name"))
+        self._create_context = None
 
-    :returns: The number of instances created and the number updated.
-    """
-    from ayon_core.pipeline import registered_host
-    from ayon_core.pipeline.create import CreateContext
-    from ayon_aftereffects.api import get_stub
+    # ------------------------------------------------------------------ the creator
 
-    context = CreateContext(registered_host(), discover_publish_plugins=False)
-    existing, missing = plan(context.instances, comp_ids)
+    def create_context(self, reset=False):
+        from ayon_core.pipeline import registered_host
+        from ayon_core.pipeline.create import CreateContext
 
-    for instances in existing.values():
-        for instance in instances:
-            instance.creator_attributes["render_target"] = TARGET
-            instance["active"] = True
+        if self._create_context is None:
+            self._create_context = CreateContext(registered_host(), discover_publish_plugins=False)
+        elif reset:
+            self._create_context.reset(discover_publish_plugins=False)
+        return self._create_context
 
-    if missing:
-        stub = get_stub()
-        # The creator works on the selected comps; select exactly ours, then restore.
-        previous = [item.id for item in stub.get_selected_items(comps=True, folders=True, footages=True)]
-        stub.select_items(missing)
-        try:
-            context.create(CREATOR, variant, pre_create_data={
-                "use_selection": True,
-                "use_composition_name": True,
-                "render_target": TARGET,
-                "mark_for_review": review,
-            })
-        finally:
-            stub.select_items(previous)
+    def creator(self):
+        creator = self.create_context().creators.get(publish_service.CREATOR)
+        if creator is None:
+            raise RuntimeError("The Render Queue creator isn't registered: check that "
+                               "TS_AYON_CREATE_PATHS reaches AYON (plan section 4)")
+        return creator
 
-    context.save_changes()
-    updated = sum(len(instances) for instances in existing.values())
-    logger.info("AYON publish: %d render instance(s) created, %d updated" % (len(missing), updated))
-    return len(missing), updated
+    def product_types(self):
+        return self.creator().product_types()
+
+    def default_product_type(self):
+        return self.creator().default_product_type()
+
+    def default_review(self):
+        return bool(self.creator().mark_for_review)
+
+    # ------------------------------------------------------------------ context
+
+    def workfile_context(self):
+        return self._workfile
+
+    def find_folders(self, name, under):
+        import ayon_api
+
+        prefix = (under.rstrip("/") + "/") if under else "/"
+        return [folder["path"] for folder in ayon_api.get_folders(self.project_name, folder_names=[name],
+                                                                     fields={"path"})
+                if folder["path"].startswith(prefix)]
+
+    def task_exists(self, folder_path, task_name):
+        if not task_name:
+            return False
+        return self.create_context().get_task_entity(folder_path, task_name) is not None
+
+    def resolve_context(self, comp_name):
+        folder_path, task = self._workfile
+        return naming.resolve(comp_name, self.naming_settings, folder_path, task,
+                              self.find_folders, self.task_exists)
+
+    # ------------------------------------------------------------------ instances
+
+    def instances_by_comp(self):
+        """{comp id: the tool's instance}, after a fresh read of the project."""
+        context = self.create_context(reset=True)
+        by_comp = {}
+        for instance in context.instances:
+            if instance.creator_identifier == publish_service.CREATOR:
+                comp_id = publish_service.instance_comp_id(instance)
+                if comp_id is not None:
+                    by_comp.setdefault(comp_id, instance)
+        return by_comp
+
+    def sync(self, specs):
+        from ayon_core.pipeline.create import CreatorError
+
+        creator = self.creator()
+        by_comp = self.instances_by_comp()
+        results = {}
+        named = []
+        for spec in specs:
+            try:
+                results[spec["key"]] = {"productName": creator.product_name_for(spec), "error": None}
+            except CreatorError as error:
+                results[spec["key"]] = {"productName": None, "error": str(error)}
+                continue
+            if spec["active"]:
+                named.append((spec["key"], spec["folderPath"], results[spec["key"]]["productName"]))
+        duplicates = publish_service.duplicate_products(named)
+
+        for spec in specs:
+            result = results[spec["key"]]
+            if result["error"]:
+                continue
+            if spec["key"] in duplicates:
+                result["error"] = duplicates[spec["key"]]
+                spec = dict(spec, active=False)  # never publish two items as one product
+            instance = by_comp.get(spec["compId"])
+            try:
+                if instance is not None and instance.product_type != spec["productType"]:
+                    creator.remove_instances([instance])  # product types can't change in place
+                    instance = None
+                if instance is None:
+                    creator.create_from_spec(spec)
+                else:
+                    creator.update_from_spec(instance, spec)
+            except CreatorError as error:
+                result["error"] = str(error)
+        self.create_context().save_changes()
+        return results
+
+    def remove(self, comp_ids):
+        """Remove the instances of comps that left the render queue."""
+        by_comp = self.instances_by_comp()
+        instances = [by_comp[c] for c in comp_ids if c in by_comp]
+        if instances:
+            self.creator().remove_instances(instances)

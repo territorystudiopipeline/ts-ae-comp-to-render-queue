@@ -17,7 +17,9 @@ from .. import output_paths
 from ..host import base
 from ..host.aftereffects import afterfx
 from ..host.aftereffects.transports import AfterFXComTransport
+from . import naming
 from . import planner
+from . import publish as publish_service
 from .deadline import jobs as deadline_jobs
 from .deadline import submit as deadline_submit
 from .render_follower import RenderFollower
@@ -46,10 +48,12 @@ class StaticContext(object):
 
 
 class Session(object):
-    def __init__(self, host, settings, context, script_transport=None, log=None):
+    def __init__(self, host, settings, context, script_transport=None, log=None, publisher=None):
         self.host = host
         self.settings = settings
         self.context = context
+        # Publishing through AYON (integrations/ayon/publish.AyonPublisher), or None without AYON
+        self.publisher = publisher
         self.log = log or logger
         self._script_transport = script_transport
         self._template_data = None
@@ -337,3 +341,43 @@ class Session(object):
                 ops.append(base.op(base.OP_SET_COMMENT, "tag:%d" % item["index"], item=base.locator(item),
                                    comment=deadline_jobs.write_tag(item["comment"], tag[0], job_states[tag[0]])))
         return self.execute(ops, "Update Deadline job states")
+
+    # ------------------------------------------------------------------ AYON publishing
+
+    def publish_context(self, item, row=None):
+        """
+        The publish context for an item: the one picked in the row, or else from the comp name
+        (naming rules), or else the work file's (naming.PublishContext).
+        """
+        row = row or {}
+        if row.get("context_source") == naming.PICKED and row.get("folder_path"):
+            return naming.PublishContext(row["folder_path"], row.get("task"), naming.PICKED, "")
+        if self.publisher is None:
+            raise SessionError("Publishing needs AYON")
+        return self.publisher.resolve_context(item["comp"]["name"])
+
+    def sync_publish(self, rows):
+        """
+        Bring each row's AYON instance in line with the row (product type, variant, context,
+        Publish tick, review). Returns ``{key: {"productName", "error", "context"}}``.
+        """
+        if self.publisher is None:
+            raise SessionError("Publishing needs AYON")
+        snapshot = self.snapshot or self.refresh()
+        default_type = self.publisher.default_product_type()
+        default_review = self.publisher.default_review()
+        specs, contexts, results = [], {}, {}
+        for row in rows:
+            item = base.find_item(snapshot["items"], row["item"])
+            if item is None:
+                results[row["key"]] = {"productName": None, "context": None,
+                                       "error": "The render queue item is gone; refresh the table"}
+                continue
+            contexts[row["key"]] = context = self.publish_context(item, row)
+            specs.append(publish_service.instance_spec(item, row, context, default_type, default_review))
+        for key, result in self.publisher.sync(specs).items():
+            result = dict(result, context=contexts.get(key))
+            if result["error"] is None and contexts.get(key) is not None and contexts[key].message:
+                result["warning"] = contexts[key].message
+            results[key] = result
+        return results

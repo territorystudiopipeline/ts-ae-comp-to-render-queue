@@ -427,7 +427,7 @@ and folder paths, which aren't in `core` (still needed).
 | 1. Rez package skeleton | layout, `package.py`, CMake, existing modules moved, SGTK files removed, tests run | `rez build` works and the tests pass in a rez environment |
 | 2. After Effects host *(done, except the check in a real After Effects)* | JSX library, both transports, mock tests, local render monitor on the new host | queue snapshot, apply and render work in After Effects through `AfterFX.com` |
 | 3. Services and UI port *(done, except the check in a real After Effects)* | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end against After Effects outside AYON |
-| 4. AYON integration | creator, naming rules, context picker, publish plug-ins, render pool attribute, `launch.show()` | the creator works from the Publisher with the Script Editor as the launcher |
+| 4. AYON integration *(part 1 done: creator, naming rules, publish sync, validators; part 2: window columns and context picker)* | creator, naming rules, context picker, publish plug-ins, render pool attribute, `launch.show()` | the creator works from the Publisher with the Script Editor as the launcher |
 | 5. Entry point | fork (panel, `enabled`, creator paths if needed); package added to the After Effects request in `ayon-launch-environment` (by its owners) | button opens the tool in a test bundle; version switching works |
 | 6. Pilot | one project, AYON's render creator off, checklist run by an artist | sign-off |
 | 7. Roll-out | docs, `main` updated, v2.0.0 released | |
@@ -459,6 +459,6 @@ Phases 1–3 don't depend on AYON, so they can start now.
 | D6 | where renders go | the work file's context; the publish context comes from naming (section 6) |
 | D7 | render pool per project | AYON project attribute, proposed `aeRenderPool` |
 | D8 | Toolkit launcher in v2 | removed; Toolkit projects stay on `v1.4.x` |
-| D9 | support `element` (base type `prerender`) from this tool | **open**; AYON's After Effects plug-ins only collect `render` |
-| D10 | two items publishing the same product (e.g. two `comp` items on one shot) | **open**; proposal: refuse in the window and in a validator |
+| D9 | support `element` (base type `prerender`) from this tool | not now: the tool offers `product_type_items` only (Graphics, Slap Comp, PreComp); `element` would need a collector for `prerender` |
+| D10 | two items publishing the same product (e.g. two Slap Comps on one shot) | refused: the instance is left inactive when synced, and `ValidateUniqueProducts` fails the publish |
 | D11 | render output layout under AYON | the anatomy work directory: `.../_work/aftereffects/renders/<task[_comment]>/v###/` (section 7b) |

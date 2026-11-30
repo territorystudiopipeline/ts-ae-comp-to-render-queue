@@ -62,18 +62,31 @@ DEMO_TEMPLATE_DATA = {
 }
 
 
+# AYON folders and their tasks, for the demo's publishing
+DEMO_FOLDERS = {
+    "/shots/sq010": ["comp"],
+    "/shots/sq010/sh010": ["comp", "comp_wip"],
+    "/shots/sq010/sh020": ["comp"],
+    "/shots/sq010/sh030": ["light"],
+}
+
+
 def demo_session(state=None):
     """A session on the in-memory host with the demo project (the demo command, UI tests)."""
     from ..host.memory import MemoryHost
     from ..services.session import Session, StaticContext
     from ..settings import load_settings
+    from .fake_publisher import FakePublisher
 
     import tempfile
 
     template_data = copy.deepcopy(DEMO_TEMPLATE_DATA)
     template_data["root"]["work"] = os.path.join(tempfile.gettempdir(), "ts_rq_demo")  # writable
     host = MemoryHost(state or demo_state())
-    return Session(host, load_settings(), StaticContext(template_data, "ABC", "ae_pool"))
+    settings = load_settings()
+    publisher = FakePublisher(DEMO_FOLDERS, workfile=("/shots/sq010", "comp"),
+                              naming_settings=(settings.get("publish") or {}).get("naming"))
+    return Session(host, settings, StaticContext(template_data, "ABC", "ae_pool"), publisher=publisher)
 
 
 def demo_state():

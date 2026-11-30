@@ -147,14 +147,15 @@ class FakeCreated(dict):
 
 class PlanTests(unittest.TestCase):
     def test_plan_splits_existing_and_missing(self):
-        render_10 = FakeCreated("render", [10])
-        render_10_again = FakeCreated("render", ["10"])
+        render_10 = FakeCreated("ts_render_queue", [10])
+        render_10_again = FakeCreated("ts_render_queue", ["10"])
         workfile = FakeCreated("workfile", [11])
-        render_99 = FakeCreated("render", [99])
-        broken = FakeCreated("render", [])
+        ayon_render = FakeCreated("render", [11])   # AYON's own creator: not the tool's
+        render_99 = FakeCreated("ts_render_queue", [99])
+        broken = FakeCreated("ts_render_queue", [])
 
         existing, missing = ayon_publish.plan(
-            [render_10, render_10_again, workfile, render_99, broken], [10, 11, "12", 11])
+            [render_10, render_10_again, workfile, ayon_render, render_99, broken], [10, 11, "12", 11])
         self.assertEqual(existing, {10: [render_10, render_10_again]})
         self.assertEqual(missing, [11, 12])
 

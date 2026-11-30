@@ -19,7 +19,11 @@ def build_session():
     from ...settings import load_settings
     from .context import AyonContext
 
-    return Session(AEHost(AyonStubTransport(get_stub())), load_settings(), AyonContext())
+    from .publish import AyonPublisher
+
+    settings = load_settings()
+    publisher = AyonPublisher((settings.get("publish") or {}).get("naming"))
+    return Session(AEHost(AyonStubTransport(get_stub())), settings, AyonContext(), publisher=publisher)
 
 
 def ayon_stylesheet():
