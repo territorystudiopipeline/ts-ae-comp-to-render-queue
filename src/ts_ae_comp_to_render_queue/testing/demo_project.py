@@ -54,6 +54,28 @@ DEMO_STATE = {
 }
 
 
+# Template data for a sequence-level context, like integrations/ayon/context.py returns
+DEMO_TEMPLATE_DATA = {
+    "root": {"work": "/projects"}, "project": {"name": "ABC", "code": "abc"}, "user": {"name": "artist"},
+    "folder": {"name": "sq010", "type": "Sequence", "path": "/sequences/sq010", "parents": ["sequences"]},
+    "hierarchy": "sequences", "task": {"name": "comp", "type": "Compositing"},
+}
+
+
+def demo_session(state=None):
+    """A session on the in-memory host with the demo project (the demo command, UI tests)."""
+    from ..host.memory import MemoryHost
+    from ..services.session import Session, StaticContext
+    from ..settings import load_settings
+
+    import tempfile
+
+    template_data = copy.deepcopy(DEMO_TEMPLATE_DATA)
+    template_data["root"]["work"] = os.path.join(tempfile.gettempdir(), "ts_rq_demo")  # writable
+    host = MemoryHost(state or demo_state())
+    return Session(host, load_settings(), StaticContext(template_data, "ABC", "ae_pool"))
+
+
 def demo_state():
     """A fresh copy of the demo project."""
     return copy.deepcopy(DEMO_STATE)

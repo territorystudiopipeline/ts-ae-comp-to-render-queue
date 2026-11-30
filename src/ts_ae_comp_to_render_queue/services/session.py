@@ -98,10 +98,17 @@ class Session(object):
         return results
 
     def add_selected_comps(self):
-        """Add the comps selected in After Effects' Project panel. Returns how many were added."""
+        """
+        Add the comps selected in After Effects' Project panel. A comp that already has an item that
+        can still be changed is skipped (one item per comp: AYON's publishing relies on it, and
+        reopening the window shouldn't pile up copies); one submitted to Deadline doesn't count.
+        Returns how many were added.
+        """
         snapshot = self.refresh()
+        queued = set(i["compId"] for i in snapshot["items"]
+                     if i["status"] in base.EDITABLE_STATUSES and not deadline_jobs.read_tag(i["comment"]))
         ops = [base.op(base.OP_ADD_COMP, "add:%s" % comp_id, compId=comp_id)
-               for comp_id in snapshot["selectedCompIds"]]
+               for comp_id in snapshot["selectedCompIds"] if comp_id not in queued]
         results = self.execute(ops, "Add comps to the render queue")
         return sum(1 for r in results if r["status"] == base.OK)
 

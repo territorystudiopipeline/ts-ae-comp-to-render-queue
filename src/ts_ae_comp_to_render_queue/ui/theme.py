@@ -1,28 +1,22 @@
 # Copyright (c) 2026 Territory Studio
 """
-Look and status widgets for the app, built on ts_qt_utils (StyleLoader + InfoTag).
+Look and status widgets for the window, built on ts_qt_utils (StyleLoader + InfoTag).
 
-ts_qt_utils comes from the After Effects rez environment (like scene_fx_manager), and is
-imported through QtPy. QtPy must resolve to the same Qt binding Toolkit uses: widgets from
-two bindings in one process crash. If ts_qt_utils is missing, or QtPy picked a different
-binding, the app falls back to plain widgets and the default Toolkit look.
+ts_qt_utils comes from the rez environment (like scene_fx_manager) and uses QtPy, the same as this
+window. ui/qtbinding.ensure_binding() makes QtPy use the binding the host application already
+loaded. Without ts_qt_utils the window falls back to plain widgets and the default look.
 """
+import logging
 import os
 
-import sgtk
-from sgtk.platform.qt import QtCore, QtGui
+from qtpy import QtCore, QtGui, QtWidgets
 
-logger = sgtk.platform.get_logger(__name__)
+logger = logging.getLogger(__name__)
 
 ICON_DIR = os.path.join(os.path.dirname(__file__), "icons")
 OVERRIDES_QSS = os.path.join(os.path.dirname(__file__), "app_overrides.qss")
 
 _TS_QT_UTILS = None  # None = not tried yet, {} = unavailable
-
-
-def _qt_api_name():
-    """The QT_API value matching Toolkit's binding, e.g. 'pyside2'."""
-    return QtCore.__name__.split(".")[0].lower()
 
 
 def ts_qt_utils():
@@ -35,14 +29,6 @@ def ts_qt_utils():
     global _TS_QT_UTILS
     if _TS_QT_UTILS is None:
         try:
-            # Point QtPy at Toolkit's binding unless something already chose one.
-            os.environ.setdefault("QT_API", _qt_api_name())
-            from qtpy import QtWidgets as _QtPyWidgets
-            if _QtPyWidgets.QWidget is not QtGui.QWidget:
-                raise ImportError(
-                    "QtPy resolved to %s but Toolkit uses %s"
-                    % (_QtPyWidgets.__name__, QtCore.__name__.split(".")[0])
-                )
             from ts_qt_utils.widgets.info_tag import InfoTag
             from ts_qt_utils.style_sheets.style_loader import StyleLoader
             _TS_QT_UTILS = {"InfoTag": InfoTag, "StyleLoader": StyleLoader}
@@ -180,7 +166,7 @@ def _make_info_tag(lib, framed, **kwargs):
     return _ScopedInfoTag(**options)
 
 
-class StatusTag(QtGui.QWidget):
+class StatusTag(QtWidgets.QWidget):
     """
         Status display: an InfoTag (icon, coloured title, message) when ts_qt_utils is
         available, otherwise an icon and a label. The full detail goes in the tooltip.
@@ -194,7 +180,7 @@ class StatusTag(QtGui.QWidget):
         super(StatusTag, self).__init__(parent)
         self.status = None
         self._framed = framed
-        layout = QtGui.QHBoxLayout(self)
+        layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setSpacing(6)
 
@@ -205,8 +191,8 @@ class StatusTag(QtGui.QWidget):
             self._icon_label = self._text_label = None
         else:
             self._tag = None
-            self._icon_label = QtGui.QLabel(self)
-            self._text_label = QtGui.QLabel(self)
+            self._icon_label = QtWidgets.QLabel(self)
+            self._text_label = QtWidgets.QLabel(self)
             layout.addWidget(self._icon_label)
             layout.addWidget(self._text_label)
         layout.addStretch()

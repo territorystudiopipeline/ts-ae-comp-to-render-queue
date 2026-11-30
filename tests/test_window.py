@@ -1,0 +1,183 @@
+"""
+The window, driven headless (Qt offscreen) on the in-memory demo project: opening, Apply, bad rows,
+remove, a local render followed to the end, Deadline submission, re-queue and Clear Finished.
+Message boxes are replaced by recorders. Needs QtPy and a Qt binding (skipped otherwise).
+"""
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+QtWidgets = pytest.importorskip("qtpy.QtWidgets")
+from qtpy import QtCore  # noqa: E402
+
+from ts_ae_comp_to_render_queue.host import base  # noqa: E402
+from ts_ae_comp_to_render_queue.services import frame_ranges as fr  # noqa: E402
+from ts_ae_comp_to_render_queue.services.deadline import submit as deadline_submit  # noqa: E402
+from ts_ae_comp_to_render_queue.testing.demo_project import demo_session, demo_state  # noqa: E402
+from ts_ae_comp_to_render_queue.ui.main_window import AppDialog  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def wait_until(condition, timeout=10.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        QtWidgets.QApplication.processEvents()
+        if condition():
+            return True
+        time.sleep(0.01)
+    return condition()
+
+
+class FakeScripts(object):
+    def __init__(self):
+        self.runs = []
+
+    def run(self, script, args=None, timeout=None, strict=True, log=None):
+        self.runs.append(os.path.basename(script))
+        return None, []
+
+
+@pytest.fixture
+def window(app, tmp_path, monkeypatch):
+    state = demo_state()
+    project = tmp_path / "sq010_comp_v003.aep"
+    project.write_text("aep")
+    state["file"] = str(project)
+    session = demo_session(state)
+    session._template_data = dict(session.context.template_data(), root={"work": str(tmp_path / "projects")})
+    session._script_transport = FakeScripts()
+    # Saved UI state (column widths, Show finished, Deadline panel) goes to a folder of its own
+    for fmt in (QtCore.QSettings.NativeFormat, QtCore.QSettings.IniFormat):
+        QtCore.QSettings.setPath(fmt, QtCore.QSettings.UserScope, str(tmp_path / "qsettings"))
+    monkeypatch.setattr(AppDialog, "get_deadline_command", staticmethod(lambda: "/no/deadlinecommand"))
+    boxes = []
+    for name in ("alert_box", "warning_box", "message_box"):
+        monkeypatch.setattr(AppDialog, name, lambda self, title, text, name=name: boxes.append((name, title, text)))
+    monkeypatch.setattr(AppDialog, "question_box", lambda self, title, text: True)
+    win = AppDialog(session)
+    win.boxes = boxes
+    win.show()
+    yield win
+    wait_until(lambda: not win.is_busy())
+    win.close()
+    QtWidgets.QApplication.processEvents()
+
+
+def rows(win):
+    table = win.ui.compTableWidget
+    return [(table.item(r, 0).text(), win.row_status(r), table.isRowHidden(r)) for r in range(table.rowCount())]
+
+
+def row_of(win, comp_name, editable=True):
+    table = win.ui.compTableWidget
+    for r in range(table.rowCount()):
+        if table.item(r, 0).text() == comp_name and win.is_row_finished(r) != editable:
+            return r
+    raise LookupError(comp_name)
+
+
+def test_opening_adds_the_selected_comps_and_lists_the_queue(window):
+    assert rows(window) == [
+        ("sh010_comp", "ready", False),
+        ("sq010_titles", "needs_output", False),
+        ("sh030_comp", "done", True),           # finished: hidden until Show finished
+        ("sh020_comp", "submitted", False),     # farm row from the Deadline tag
+        ("sh020_comp", "needs_output", False),  # selected in the Project panel, added on open
+    ]
+    assert window.ui.compTableWidget.cellWidget(0, 2).text() == "1025 - 1074"
+    window.ui.showFinishedCheckBox.setChecked(True)
+    assert not window.ui.compTableWidget.isRowHidden(2)
+    assert "Show finished (1)" == window.ui.showFinishedCheckBox.text()
+
+
+def test_apply(window):
+    table = window.ui.compTableWidget
+    titles = row_of(window, "sq010_titles")
+    table.cellWidget(titles, 4).setCurrentText("prores 422")
+    table.cellWidget(titles, 3).setCurrentText(fr.LABELS[fr.COMP])
+    assert table.cellWidget(titles, 2).text() == "0 - 49"   # 2s at 25fps, starting at frame 0
+
+    assert window.apply_to_render_queue_items() is True
+    assert window.row_status(titles) == "ready"
+    item = window.session.item(window.row_locator(titles))
+    assert item["status"] == base.QUEUED
+    assert item["outputModules"][0]["name"] == "prores 422"
+    assert item["outputModules"][0]["path"].endswith(os.path.join("sq010_titles", "mov", "sq010_titles_v003.mov"))
+    assert os.path.isdir(os.path.dirname(item["outputModules"][0]["path"]))
+
+
+def test_bad_rows_show_why_and_are_left_out(window):
+    table = window.ui.compTableWidget
+    shot = row_of(window, "sh010_comp")
+    table.cellWidget(shot, 3).setCurrentText(fr.LABELS[fr.CUSTOM])
+    table.cellWidget(shot, 2).setText("2000 - 2100")
+    window.apply_to_render_queue_items()
+    assert window.row_status(shot) == "error"
+    assert table.item(shot, 6).checkState() == QtCore.Qt.Unchecked
+
+
+def test_remove(window):
+    window._remove_rows([row_of(window, "sq010_titles")])
+    assert "sq010_titles" not in [name for name, _, _ in rows(window)]
+    assert all(i["compId"] != 103 for i in window.session.snapshot["items"])
+
+
+def test_local_render_is_followed_to_the_end(window):
+    table = window.ui.compTableWidget
+    for comp in ("sq010_titles", "sh020_comp"):
+        table.item(row_of(window, comp), 6).setCheckState(QtCore.Qt.Unchecked)
+    window.render_current_queue_items()
+    monitor = window._render_monitor
+    assert monitor is not None
+    host = window.session.host
+    assert host.state["rendering"] is True
+    assert window.session._script_transport.runs == ["generate_manifest_for_all_comps.jsx"]
+    scene = window.session.path_for(window.session.item({"index": 1, "compId": 101}),
+                                    window.presets["EXR"], True, True)
+    assert os.path.isfile(scene)   # the render scene copy
+
+    shot = row_of(window, "sh010_comp")
+    host.state["queue"][0]["status"] = base.RENDERING
+    monitor._poll()
+    assert window.row_status(shot) == "busy"
+    host.state["queue"][0]["status"] = base.DONE
+    host.state["rendering"] = False
+    monitor._poll()
+    monitor._poll()
+    assert wait_until(lambda: window._render_monitor is None)
+    assert window.row_status(row_of(window, "sh010_comp", editable=False)) == "done"
+    assert "Render finished" in window.ui.hintLabel.text()
+
+
+def test_deadline_submission_links_the_job(window, monkeypatch):
+    submitted = []
+    monkeypatch.setattr(deadline_submit, "submit_job",
+                        lambda host, port, job, plugin, log=None: submitted.append(job["Name"]) or "65aa00bb11cc22dd33ee44ff")
+    table = window.ui.compTableWidget
+    for comp in ("sq010_titles", "sh020_comp"):
+        table.item(row_of(window, comp), 6).setCheckState(QtCore.Qt.Unchecked)
+    window.apply_and_submit()
+    assert wait_until(lambda: window._submit_thread is None)
+    assert submitted == ["ABC - sq010_comp_v003.aep - sh010_comp - EXR"]
+    farm = row_of(window, "sh010_comp", editable=False)
+    assert window.row_job_id(farm) == "65aa00bb11cc22dd33ee44ff"
+    item = window.session.item(window.row_locator(farm))
+    assert (item["status"], item["comment"]) == (base.UNQUEUED, "[Deadline 65aa00bb11cc22dd33ee44ff queued]")
+    assert window.boxes[-1][1] == "Deadline Submission"
+
+
+def test_requeue_and_clear_finished(window):
+    window.ui.showFinishedCheckBox.setChecked(True)
+    done = row_of(window, "sh030_comp", editable=False)
+    window.ui.contextMenuRow = done
+    window.requeue_finished_rows()
+    assert ("sh030_comp", "ready", False) in rows(window)        # the queued copy
+    window.clear_render_queue_items()
+    assert [name for name, status, _ in rows(window) if status == "done"] == []
+    assert window.boxes[-1][1] == "Clear Render Queue Items"

@@ -6,8 +6,7 @@
 #
 # WARNING! All changes made in this file will be lost!
 
-from tank.platform.qt import QtCore
-
+from qtpy import QtCore
 qt_resource_data = b"\
 \x00\x00\x34\x10\
 \x89\

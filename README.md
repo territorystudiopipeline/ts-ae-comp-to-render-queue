@@ -4,10 +4,18 @@ Adds After Effects comps to the render queue, applies the studio output template
 locally or submits to Deadline 10 (through DeadlineConnect), and publishes the results through
 AYON.
 
-**Status: v2 in progress (AYON).** This branch is becoming a rez package for AYON. The rez package
-layout is in place. The window still runs on Toolkit (`sgtk`) until it's ported, which is phase 3 of
-[the plan](docs/AYON_REZ_PLAN.md). Toolkit projects keep using `v1.4.x`, which ts-config-default2
-pins by git tag.
+**Status: v2 in progress (AYON).** This branch is a rez package for AYON. The window runs on
+QtPy and the session, with no Toolkit code left. It hasn't been run in a real After Effects yet.
+AYON publishing through the tool's own creator (phase 4) and the panel button (phase 5) are next;
+see [the plan](docs/AYON_REZ_PLAN.md). Toolkit projects keep using `v1.4.x`, which
+ts-config-default2 pins by git tag.
+
+```bash
+python -m ts_ae_comp_to_render_queue demo
+```
+
+runs the window on a demo project in memory, without After Effects (needs QtPy and a Qt binding).
+Inside AYON, the panel button calls `ts_ae_comp_to_render_queue.integrations.ayon.launch.show()`.
 
 ## Rez package
 
@@ -32,10 +40,13 @@ src/ts_ae_comp_to_render_queue/
   host/base.py                 the host contract: snapshot, render status, batches of operations
   host/memory.py               in-memory host (tests, demo, UI work without After Effects)
   host/aftereffects/           the After Effects host, its JSX library and the transports
-  services/                    render follower, frame counting, Deadline job monitor, publish planning
+  services/                    the session (all the window's actions), frame ranges, the apply planner,
+                               render follower, frame counting, Deadline jobs and submission
   testing/demo_project.py      a demo project (sequence work file with shot comps)
-  integrations/ayon/           the only code that imports AYON (template data, render instances)
-  ui/                          the window (main_window.py, layout.py, theme, icons)
+  integrations/ayon/           the only code that imports AYON (launch, context, render instances)
+  ui/                          the window (main_window.py, layout.py, theme, icons), render and
+                               Deadline monitors (Qt timers and threads), window.py (open/raise)
+  cli.py                       ping / snapshot / selftest / demo
 presets/                       output module presets (.aep)
 ayon_plugins/publish/          AYON publish plug-ins (frame range from the render queue item)
 resources/                     Qt Designer source for the window (not installed)
@@ -182,7 +193,7 @@ The window uses the studio `ts_qt_utils` package: `StyleLoader` (dark theme) plu
   Rows that finish while the window is open stay visible.
 - Right-click a finished row to **Re-queue** it (After Effects duplicates it as a queued copy)
   or **Open Output Folder**.
-- **Render Locally** follows the render live (`services/local_render.py`; `services/render_follower.py` replaces it in phase 3): Waiting, then
+- **Render Locally** follows the render live (`ui/render_monitor.py` around `services/render_follower.py`): Waiting, then
   Rendering with frame progress for image sequences, then Done / Failed / Stopped with the time
   taken. The window is locked until the render ends; closing it just stops following (After
   Effects keeps rendering). Opening or refreshing the window during a render follows it too.
@@ -195,7 +206,7 @@ The window uses the studio `ts_qt_utils` package: `StyleLoader` (dark theme) plu
   Submit don't send it again) and its **Comment** gets `[Deadline <job id> <state>]`; any other
   comment text is kept. There's no extra save: the tag is stored at the next normal save (After
   Effects asks before closing a modified project).
-- Tagged items are read-only farm rows. While the window is open, `services/deadline/monitor.py`
+- Tagged items are read-only farm rows. While the window is open, `ui/deadline_monitor.py`
   asks the Deadline Web Service about all unfinished jobs in one request every 20s, on a worker
   thread: Queued, On farm (tasks done / total, spinner), Suspended, Failed, Done, or Not found
   (job deleted). The tag's state is updated when it changes.
@@ -207,13 +218,16 @@ The window uses the studio `ts_qt_utils` package: `StyleLoader` (dark theme) plu
 
 ## Notes for developers
 
-These describe the window as it is now, on Toolkit. They change when it's ported (plan phase 3).
-
-- Anything that uses `engine.adobe` (the After Effects RPC bridge) or a Qt widget runs on the
-  GUI thread. Worker threads only copy files, run `AfterFX.com` and talk to Deadline, and they
-  log through `GuiThreadLogRelay` (tk-aftereffects sends every log record to AE over the RPC socket).
-- Every dialog is parented to the Toolkit window (`AppDialog.dialog_parent()`), never to `None`.
+- The window never holds After Effects objects. Rows keep a row key; `AppDialog.row_item(row)` is
+  the item's latest snapshot and `row_locator(row)` its locator. Every action goes through the
+  session (`services/session.py`), which refreshes the snapshot afterwards.
+- Widgets and the host are only used on the GUI thread. Worker threads run the session's `run_*`
+  methods (render scene copies, manifests through `AfterFX.com`, Deadline), and log through
+  `GuiThreadLogRelay`.
+- Opening the window adds the comps selected in the Project panel. Comps that already have an item
+  that can still be changed are skipped (one item per comp); a comp submitted to Deadline can be
+  added again.
+- Every dialog is parented to the window (`AppDialog.dialog_parent()`), never to `None`.
 - Row status goes through `AppDialog.set_row_status(row, status, message, tooltip)`; the header
   summary and empty state update from it.
-- ExtendScript runs through `host/aftereffects/afterfx.py`: arguments reach the script as
-  `$.global.TS_JSX_ARGS`, and failures, timeouts and scripts that never ran raise `AfterFXError`.
+- `tests/test_window.py` drives the window headless (Qt offscreen) on the in-memory demo project.

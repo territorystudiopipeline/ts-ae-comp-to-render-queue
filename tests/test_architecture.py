@@ -4,10 +4,7 @@ Layering and packaging rules (docs/AYON_REZ_PLAN.md):
 - only integrations/ayon imports AYON;
 - the core (settings, output paths, host, services) never imports Qt or Toolkit at module level;
 - what the rez package installs (CMakeLists.txt, package.py) covers what the code needs.
-
-LEGACY_TOOLKIT lists the modules that still use Toolkit (sgtk) until the window is ported (plan
-phase 3). The list may only shrink: a module that no longer imports Toolkit fails the test until
-it's taken off the list.
+- nothing imports Toolkit (sgtk / tank) any more.
 """
 import ast
 import importlib
@@ -20,14 +17,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PACKAGE = "ts_ae_comp_to_render_queue"
 SRC = os.path.join(REPO, "src", PACKAGE)
 
-LEGACY_TOOLKIT = {
-    "ui/main_window.py",
-    "ui/layout.py",
-    "ui/resources_rc.py",
-    "ui/theme.py",
-    "services/local_render.py",
-    "services/deadline/monitor.py",
-}
 TOOLKIT = ("sgtk", "tank")
 QT = ("qtpy", "PySide2", "PySide6", "PyQt5", "PyQt6")
 AYON = ("ayon_core", "ayon_api", "ayon_aftereffects", "pyblish")
@@ -66,25 +55,23 @@ def test_only_the_ayon_integration_imports_ayon():
 def test_core_does_not_import_qt_or_toolkit():
     bad = []
     for rel, path in modules():
-        if rel.startswith(("ui/", "integrations/")) or rel in LEGACY_TOOLKIT:
+        if rel.startswith(("ui/", "integrations/")):
             continue
         bad += [(rel, module) for module in imported(path, top_level_only=True)
                 if starts_with(module, QT + TOOLKIT)]
     assert not bad
 
 
-def test_only_listed_legacy_modules_use_toolkit():
-    users = {rel for rel, path in modules()
-             if any(starts_with(module, TOOLKIT) for module in imported(path))}
-    assert users - LEGACY_TOOLKIT == set(), "new Toolkit use"
-    assert LEGACY_TOOLKIT - users == set(), "ported: take these off LEGACY_TOOLKIT"
+def test_nothing_imports_toolkit():
+    users = sorted(rel for rel, path in modules()
+                   if any(starts_with(module, TOOLKIT) for module in imported(path)))
+    assert users == []
 
 
 @pytest.mark.parametrize("rel", sorted(rel for rel, _ in modules()
-                                       if rel not in LEGACY_TOOLKIT
-                                       and not rel.startswith("integrations/ayon/")
+                                       if not rel.startswith(("integrations/ayon/", "ui/"))
                                        and rel != "__main__.py"))
-def test_module_imports_without_ayon_or_toolkit(rel):
+def test_core_module_imports_without_qt_or_ayon(rel):
     name = PACKAGE + "." + rel[:-3].replace("/", ".")
     importlib.import_module(name[:-len(".__init__")] if name.endswith(".__init__") else name)
 

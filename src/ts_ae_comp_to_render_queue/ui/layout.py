@@ -9,12 +9,12 @@
 
 
 
-from tank.platform.qt import QtCore, QtGui
+import logging
+from qtpy import QtCore, QtGui, QtWidgets
 import os
-import sgtk
 
 # standard toolkit logger
-logger = sgtk.platform.get_logger(__name__)
+logger = logging.getLogger(__name__)
 
 
 def _enum_value(value):
@@ -27,7 +27,7 @@ def _enum_value(value):
         return int(value.value)
 
 
-class CenteredCheckBoxDelegate(QtGui.QStyledItemDelegate):
+class CenteredCheckBoxDelegate(QtWidgets.QStyledItemDelegate):
     """
         Draws an item's check box in the centre of the cell and toggles it when the box is
         clicked (or with Space). The item stays a normal checkable QTableWidgetItem, so
@@ -39,7 +39,7 @@ class CenteredCheckBoxDelegate(QtGui.QStyledItemDelegate):
 
     def _style(self, option):
         widget = option.widget
-        return widget.style() if widget is not None else QtGui.QApplication.style()
+        return widget.style() if widget is not None else QtWidgets.QApplication.style()
 
     def check_rect(self, option, index):
         """
@@ -51,12 +51,12 @@ class CenteredCheckBoxDelegate(QtGui.QStyledItemDelegate):
         """
             The check box rectangle for a cell rectangle (usable without a style option).
         """
-        opt = QtGui.QStyleOptionViewItem()
+        opt = QtWidgets.QStyleOptionViewItem()
         self.initStyleOption(opt, index)
         opt.rect = cell_rect
-        opt.features |= QtGui.QStyleOptionViewItem.HasCheckIndicator
-        style = widget.style() if widget is not None else QtGui.QApplication.style()
-        indicator = style.subElementRect(QtGui.QStyle.SE_ItemViewItemCheckIndicator, opt, widget)
+        opt.features |= QtWidgets.QStyleOptionViewItem.HasCheckIndicator
+        style = widget.style() if widget is not None else QtWidgets.QApplication.style()
+        indicator = style.subElementRect(QtWidgets.QStyle.SE_ItemViewItemCheckIndicator, opt, widget)
         rect = QtCore.QRect(0, 0, indicator.width(), indicator.height())
         rect.moveCenter(cell_rect.center())
         return rect
@@ -76,28 +76,28 @@ class CenteredCheckBoxDelegate(QtGui.QStyledItemDelegate):
         style = self._style(option)
 
         # Background, selection and hover, without the default (left-aligned) check box
-        background = QtGui.QStyleOptionViewItem(option)
+        background = QtWidgets.QStyleOptionViewItem(option)
         self.initStyleOption(background, index)
-        background.features &= ~QtGui.QStyleOptionViewItem.HasCheckIndicator
+        background.features &= ~QtWidgets.QStyleOptionViewItem.HasCheckIndicator
         background.text = ""
         background.icon = QtGui.QIcon()
-        style.drawControl(QtGui.QStyle.CE_ItemViewItem, background, painter, option.widget)
+        style.drawControl(QtWidgets.QStyle.CE_ItemViewItem, background, painter, option.widget)
 
         if index.data(QtCore.Qt.CheckStateRole) is None:
             return
 
-        check = QtGui.QStyleOptionViewItem(option)
+        check = QtWidgets.QStyleOptionViewItem(option)
         self.initStyleOption(check, index)
         check.rect = self.check_rect(option, index)
-        check.state &= ~(QtGui.QStyle.State_On | QtGui.QStyle.State_Off | QtGui.QStyle.State_NoChange)
+        check.state &= ~(QtWidgets.QStyle.State_On | QtWidgets.QStyle.State_Off | QtWidgets.QStyle.State_NoChange)
         state = _enum_value(index.data(QtCore.Qt.CheckStateRole))
         if state == _enum_value(QtCore.Qt.Checked):
-            check.state |= QtGui.QStyle.State_On
+            check.state |= QtWidgets.QStyle.State_On
         elif state == _enum_value(QtCore.Qt.PartiallyChecked):
-            check.state |= QtGui.QStyle.State_NoChange
+            check.state |= QtWidgets.QStyle.State_NoChange
         else:
-            check.state |= QtGui.QStyle.State_Off
-        style.drawPrimitive(QtGui.QStyle.PE_IndicatorItemViewItemCheck, check, painter, option.widget)
+            check.state |= QtWidgets.QStyle.State_Off
+        style.drawPrimitive(QtWidgets.QStyle.PE_IndicatorItemViewItemCheck, check, painter, option.widget)
 
     def editorEvent(self, event, model, option, index):
         flags = index.flags()
@@ -126,7 +126,7 @@ class CenteredCheckBoxDelegate(QtGui.QStyledItemDelegate):
         return self.toggle(model, index)
 
 
-class ElidedLabel(QtGui.QLabel):
+class ElidedLabel(QtWidgets.QLabel):
     """
         A one-line label that shortens its text with "..." instead of claiming width, so
         neighbouring widgets (the header summary tags) keep their space.
@@ -135,7 +135,7 @@ class ElidedLabel(QtGui.QLabel):
     def __init__(self, text="", parent=None):
         super(ElidedLabel, self).__init__(text, parent)
         self._full_text = text
-        self.setSizePolicy(QtGui.QSizePolicy.Ignored, QtGui.QSizePolicy.Preferred)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         self.setMinimumWidth(40)
 
     def setText(self, text):
@@ -154,13 +154,13 @@ class ElidedLabel(QtGui.QLabel):
         super(ElidedLabel, self).setText(elided)
 
 
-class DraggableTableWidget(QtGui.QTableWidget):
+class DraggableTableWidget(QtWidgets.QTableWidget):
     def __init__(self, parent=None):
         super(DraggableTableWidget, self).__init__(parent)
 
-        self.setSelectionBehavior(QtGui.QTableWidget.SelectRows)
+        self.setSelectionBehavior(QtWidgets.QTableWidget.SelectRows)
         # Click / Ctrl+click / Shift+click, like every other table
-        self.setSelectionMode(QtGui.QTableWidget.ExtendedSelection)
+        self.setSelectionMode(QtWidgets.QTableWidget.ExtendedSelection)
 
         # Locked while background work runs (see set_locked)
         self._locked = False
@@ -177,7 +177,7 @@ class DraggableTableWidget(QtGui.QTableWidget):
             itself still select as normal.
         """
         if event is None:
-            focus_widget = QtGui.QApplication.focusWidget()
+            focus_widget = QtWidgets.QApplication.focusWidget()
             if (focus_widget is not None and focus_widget is not self
                     and self.viewport().isAncestorOf(focus_widget)):
                 return QtCore.QItemSelectionModel.NoUpdate
@@ -264,27 +264,27 @@ class DraggableTableWidget(QtGui.QTableWidget):
         super(DraggableTableWidget, self).mouseDoubleClickEvent(event)
 
 
-class CollapsiblePanel(QtGui.QWidget):
+class CollapsiblePanel(QtWidgets.QWidget):
     """
         A collapsible panel with a toggle button and a content frame
         that can be shown or hidden.
     """
-    def __init__(self, title="Panel", layout=QtGui.QVBoxLayout):
+    def __init__(self, title="Panel", layout=QtWidgets.QVBoxLayout):
         super().__init__()
-        self.main_layout = QtGui.QVBoxLayout(self)
+        self.main_layout = QtWidgets.QVBoxLayout(self)
         self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.setSpacing(6)
-        self.toggle_button = QtGui.QPushButton(f"▼ {title}")
+        self.toggle_button = QtWidgets.QPushButton(f"▼ {title}")
         self.toggle_button.clicked.connect(self.toggle_panel)
 
         # Header row: toggle button, then optional summary widgets (add_header_widget)
-        self.header_layout = QtGui.QHBoxLayout()
+        self.header_layout = QtWidgets.QHBoxLayout()
         self.header_layout.setContentsMargins(0, 0, 0, 0)
         self.header_layout.setSpacing(8)
         self.header_layout.addWidget(self.toggle_button)
         self.header_layout.addStretch()
 
-        self.content_frame = QtGui.QFrame()
+        self.content_frame = QtWidgets.QFrame()
         self.content_frame.setLayout(layout())
         self.content_frame.setVisible(True)
 
@@ -296,8 +296,8 @@ class CollapsiblePanel(QtGui.QWidget):
         self.toggle_button.setText(f"▶ {title}")
 
         # Set styling to show border around content frame
-        self.content_frame.setFrameShape(QtGui.QFrame.StyledPanel)
-        self.content_frame.setFrameShadow(QtGui.QFrame.Plain)
+        self.content_frame.setFrameShape(QtWidgets.QFrame.StyledPanel)
+        self.content_frame.setFrameShadow(QtWidgets.QFrame.Plain)
 
         # Animation for toggling the panel
         self.toggle_animation = QtCore.QPropertyAnimation(self.content_frame, b"maximumHeight")
@@ -358,15 +358,15 @@ class CollapsiblePanel(QtGui.QWidget):
         self.main_layout.setObjectName(f"{name}_main_layout")
 
 
-class LineEditSlider(QtGui.QWidget):
+class LineEditSlider(QtWidgets.QWidget):
     """
         A custom QLineEdit With a slider and a label
     """
 
     def __init__(self, parent=None):
         super(LineEditSlider, self).__init__(parent)
-        self.line_edit = QtGui.QLineEdit(self)
-        self.line_edit.setSizePolicy(QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Expanding)
+        self.line_edit = QtWidgets.QLineEdit(self)
+        self.line_edit.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.line_edit.setPlaceholderText("0")
         self.line_edit.setToolTip("Enter a value")
         self.line_edit.setValidator(QtGui.QIntValidator(0, 100, self))
@@ -376,13 +376,13 @@ class LineEditSlider(QtGui.QWidget):
         self.setObjectName("line_edit_slider")
 
         # Create a slider
-        self.slider = QtGui.QSlider(QtCore.Qt.Horizontal, self)
+        self.slider = QtWidgets.QSlider(QtCore.Qt.Horizontal, self)
         self.slider.setMinimum(0)
         self.slider.setMaximum(100)
         self.slider.setValue(0)
         self.slider.setSingleStep(1)
         self.slider.setPageStep(1)
-        self.slider.setSizePolicy(QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Expanding)
+        self.slider.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.slider.setMinimumWidth(200)
         self.slider.setObjectName("slider")
         self.slider.setToolTip("Use the slider to set a value")
@@ -391,15 +391,15 @@ class LineEditSlider(QtGui.QWidget):
         self.slider.setFocusPolicy(QtCore.Qt.StrongFocus)
 
         # Create a label
-        self.label = QtGui.QLabel(self)
+        self.label = QtWidgets.QLabel(self)
         self.label.setText("Slider Value:")
         self.label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         self.label.setObjectName("label")
-        self.label.setSizePolicy(QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Expanding)
+        self.label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.label.setToolTip("Slider Value")
 
         # Create a layout
-        self.layout = QtGui.QHBoxLayout(self)
+        self.layout = QtWidgets.QHBoxLayout(self)
         self.layout.setObjectName("line_edit_slider_layout")
         self.layout.addWidget(self.label)
         self.layout.addWidget(self.line_edit)
@@ -459,26 +459,26 @@ class LineEditSlider(QtGui.QWidget):
         self.slider.setMaximum(max_value)
 
 
-class LineEditButton(QtGui.QWidget):
+class LineEditButton(QtWidgets.QWidget):
     """
         A custom QLineEdit with a button
     """
 
     def __init__(self, parent=None):
         super(LineEditButton, self).__init__(parent)
-        self.line_edit = QtGui.QLineEdit(self)
+        self.line_edit = QtWidgets.QLineEdit(self)
         self.line_edit.setObjectName("line_edit_button")
         self.line_edit.setAlignment(QtCore.Qt.AlignCenter)
 
         # Create a button
-        self.button = QtGui.QPushButton(self)
+        self.button = QtWidgets.QPushButton(self)
         self.button.setText("...")
         self.button.setObjectName("button")
         self.button.setMaximumWidth(20)
         self.button.setMaximumHeight(20)
 
         # Create a layout
-        self.layout = QtGui.QHBoxLayout(self)
+        self.layout = QtWidgets.QHBoxLayout(self)
         self.layout.addWidget(self.line_edit)
         self.layout.addWidget(self.button)
         self.layout.setContentsMargins(0, 0, 0, 0)
@@ -522,7 +522,7 @@ class LineEditButton(QtGui.QWidget):
         self.line_edit.setToolTip(text)
 
 
-class ItemSelectionDialog(QtGui.QDialog):
+class ItemSelectionDialog(QtWidgets.QDialog):
     """
         A QDialog that displays a list of items and allows the user to
         add them to a selected list.
@@ -542,58 +542,58 @@ class ItemSelectionDialog(QtGui.QDialog):
 
         # Set the dialog properties
         self.setModal(True)
-        self.setSizePolicy(QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Expanding)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.setMinimumSize(QtCore.QSize(400, 200))
-        self.setLayout(QtGui.QVBoxLayout())
+        self.setLayout(QtWidgets.QVBoxLayout())
 
         # List Layout
-        self.list_layout = QtGui.QHBoxLayout()
+        self.list_layout = QtWidgets.QHBoxLayout()
         self.list_layout.setObjectName("list_layout")
         self.list_layout.setContentsMargins(10, 10, 10, 10)
         self.list_layout.setSpacing(5)
 
         # selected List Layout
-        self.selected_list_layout = QtGui.QVBoxLayout()
+        self.selected_list_layout = QtWidgets.QVBoxLayout()
         self.selected_list_layout.setObjectName("selected_list_layout")
 
         # Available List Layout
-        self.available_list_layout = QtGui.QVBoxLayout()
+        self.available_list_layout = QtWidgets.QVBoxLayout()
         self.available_list_layout.setObjectName("available_list_layout")
 
         # Machine List
-        self.available_list_label = QtGui.QLabel("Available Items", self)
-        self.available_list = QtGui.QListWidget(self)
-        self.available_list.setSelectionMode(QtGui.QAbstractItemView.MultiSelection)
+        self.available_list_label = QtWidgets.QLabel("Available Items", self)
+        self.available_list = QtWidgets.QListWidget(self)
+        self.available_list.setSelectionMode(QtWidgets.QAbstractItemView.MultiSelection)
 
         self.available_list_layout.addWidget(self.available_list_label)
         self.available_list_layout.addWidget(self.available_list)
 
         # selected List
-        self.selected_list_label = QtGui.QLabel("Selected Items", self)
-        self.selected_list = QtGui.QListWidget(self)
+        self.selected_list_label = QtWidgets.QLabel("Selected Items", self)
+        self.selected_list = QtWidgets.QListWidget(self)
 
         self.selected_list_layout.addWidget(self.selected_list_label)
         self.selected_list_layout.addWidget(self.selected_list)
 
         # Buttons
-        self.button_layout = QtGui.QVBoxLayout()
+        self.button_layout = QtWidgets.QVBoxLayout()
 
-        self.add_button = QtGui.QPushButton(">", self)
+        self.add_button = QtWidgets.QPushButton(">", self)
         self.add_button.setToolTip("Add selected items to the selected list")
         self.add_button.setMaximumHeight(30)
         self.add_button.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Right))
 
-        self.remove_button = QtGui.QPushButton("<", self)
+        self.remove_button = QtWidgets.QPushButton("<", self)
         self.remove_button.setToolTip("Remove selected items from the selected list")
         self.remove_button.setMaximumHeight(30)
         self.remove_button.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Left))
 
-        self.move_up_button = QtGui.QPushButton("^", self)
+        self.move_up_button = QtWidgets.QPushButton("^", self)
         self.move_up_button.setToolTip("Move selected item up")
         self.move_up_button.setMaximumHeight(30)
         self.move_up_button.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Up))
 
-        self.move_down_button = QtGui.QPushButton("v", self)
+        self.move_down_button = QtWidgets.QPushButton("v", self)
         self.move_down_button.setToolTip("Move selected item down")
         self.move_down_button.setMaximumHeight(30)
         self.move_down_button.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Down))
@@ -612,10 +612,10 @@ class ItemSelectionDialog(QtGui.QDialog):
         self.list_layout.addLayout(self.selected_list_layout)
 
         # Accept and Cancel Buttons
-        self.button_layout_2 = QtGui.QHBoxLayout()
+        self.button_layout_2 = QtWidgets.QHBoxLayout()
         self.button_layout_2.setObjectName("button_layout_2")
-        self.accept_button = QtGui.QPushButton("Accept", self)
-        self.cancel_button = QtGui.QPushButton("Cancel", self)
+        self.accept_button = QtWidgets.QPushButton("Accept", self)
+        self.cancel_button = QtWidgets.QPushButton("Cancel", self)
 
         self.button_layout_2.addStretch()
         self.button_layout_2.addWidget(self.accept_button)
@@ -728,7 +728,7 @@ class ItemSelectionDialog(QtGui.QDialog):
 
         if isinstance(self.widget, LineEditButton):
             text = self.widget.get_text()
-        elif isinstance(self.widget, QtGui.QLineEdit):
+        elif isinstance(self.widget, QtWidgets.QLineEdit):
             text = self.widget.text()
         else:
             text = ""
@@ -744,7 +744,7 @@ class ItemSelectionDialog(QtGui.QDialog):
 
         if isinstance(self.widget, LineEditButton):
             self.widget.set_text(selected_string)
-        elif isinstance(self.widget, QtGui.QLineEdit):
+        elif isinstance(self.widget, QtWidgets.QLineEdit):
             self.widget.setText(selected_string)
         else:
             pass
@@ -840,12 +840,12 @@ class Ui_Dialog(object):
         logger.debug("Setting up the UI for the dialog")
 
         Dialog.setObjectName("Dialog")
-        Dialog.setSizePolicy(QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Expanding)
+        Dialog.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         Dialog.setMinimumSize(QtCore.QSize(800, 600))
-        self.horizontalLayout = QtGui.QHBoxLayout(Dialog)
+        self.horizontalLayout = QtWidgets.QHBoxLayout(Dialog)
         self.horizontalLayout.setObjectName("horizontalLayout")
 
-        self.mainLayout = QtGui.QVBoxLayout()
+        self.mainLayout = QtWidgets.QVBoxLayout()
         self.mainLayout.setObjectName("mainLayout")
         self.mainLayout.setSpacing(3)
 
@@ -889,9 +889,9 @@ class Ui_Dialog(object):
 
         # Set column resize mode
         header = self.compTableWidget.horizontalHeader()
-        header.setSectionResizeMode(0, QtGui.QHeaderView.Stretch)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         for column in range(1, len(self.compTableHeaders)):
-            header.setSectionResizeMode(column, QtGui.QHeaderView.Interactive)
+            header.setSectionResizeMode(column, QtWidgets.QHeaderView.Interactive)
         # Whole-row selection would otherwise highlight every header section
         header.setHighlightSections(False)
 
@@ -910,7 +910,7 @@ class Ui_Dialog(object):
         self.compTableWidget.setShowGrid(False)
 
         # Empty state, shown over the table while it has no rows
-        self.emptyStateLabel = QtGui.QLabel(
+        self.emptyStateLabel = QtWidgets.QLabel(
             "No comps in the render queue.\n\nSelect comps in the Project panel, then click Add Selected Comps.",
             self.compTableWidget.viewport())
         self.emptyStateLabel.setObjectName("emptyStateLabel")
@@ -919,7 +919,7 @@ class Ui_Dialog(object):
         self.emptyStateLabel.hide()
 
         # Progress Bar
-        self.progressBar = QtGui.QProgressBar(Dialog)
+        self.progressBar = QtWidgets.QProgressBar(Dialog)
         self.progressBar.setObjectName("progressBar")
         self.progressBar.setValue(0)
         self.progressBar.setMaximum(100)
@@ -932,20 +932,20 @@ class Ui_Dialog(object):
         self.progressBar.hide()
 
         # Create Actions
-        self.jumpToCompAction = QtGui.QAction("Jump to Comp", self.compTableWidget)
-        self.removeCompAction = QtGui.QAction("Remove Comp", self.compTableWidget)
-        self.removeSelectedCompsAction = QtGui.QAction("Remove Selected Comps", self.compTableWidget)
-        self.matchSelectedCompsAction = QtGui.QAction("Match Selected Comps", self.compTableWidget)
-        self.refreshAction = QtGui.QAction("Refresh", self.compTableWidget)
-        self.openOutputFolderAction = QtGui.QAction("Open Output Folder", self.compTableWidget)
-        self.requeueAction = QtGui.QAction("Re-queue", self.compTableWidget)
+        self.jumpToCompAction = QtWidgets.QAction("Jump to Comp", self.compTableWidget)
+        self.removeCompAction = QtWidgets.QAction("Remove Comp", self.compTableWidget)
+        self.removeSelectedCompsAction = QtWidgets.QAction("Remove Selected Comps", self.compTableWidget)
+        self.matchSelectedCompsAction = QtWidgets.QAction("Match Selected Comps", self.compTableWidget)
+        self.refreshAction = QtWidgets.QAction("Refresh", self.compTableWidget)
+        self.openOutputFolderAction = QtWidgets.QAction("Open Output Folder", self.compTableWidget)
+        self.requeueAction = QtWidgets.QAction("Re-queue", self.compTableWidget)
         self.requeueAction.setToolTip("Add a copy of the finished item to the render queue, ready to render again")
-        self.copyJobIdAction = QtGui.QAction("Copy Deadline Job ID", self.compTableWidget)
+        self.copyJobIdAction = QtWidgets.QAction("Copy Deadline Job ID", self.compTableWidget)
 
         # Context Menu
         # Parented to the table so the popup has an owner (an unparented QMenu is a
         # free-floating top-level window nobody owns).
-        self.contextMenu = QtGui.QMenu(self.compTableWidget)
+        self.contextMenu = QtWidgets.QMenu(self.compTableWidget)
         self.contextMenu.setObjectName("contextMenu")
         self.contextMenu.addAction(self.matchSelectedCompsAction)
         self.contextMenu.addAction(self.removeSelectedCompsAction)
@@ -964,11 +964,11 @@ class Ui_Dialog(object):
         self.compTableWidget.customContextMenuRequested.connect(self.showContextMenu)
 
         # Header: heading, scene line and status summary tags
-        self.headerLayout = QtGui.QHBoxLayout()
+        self.headerLayout = QtWidgets.QHBoxLayout()
         self.headerLayout.setSpacing(8)
-        self.titleLayout = QtGui.QVBoxLayout()
+        self.titleLayout = QtWidgets.QVBoxLayout()
         self.titleLayout.setSpacing(0)
-        self.titleLabel = QtGui.QLabel("Render Queue")
+        self.titleLabel = QtWidgets.QLabel("Render Queue")
         self.titleLabel.setProperty("heading", True)
         self.sceneLabel = ElidedLabel("")
         self.sceneLabel.setObjectName("sceneLabel")
@@ -977,42 +977,42 @@ class Ui_Dialog(object):
         # The title block takes the spare width (its scene line elides); the tags keep theirs
         self.headerLayout.addLayout(self.titleLayout, 1)
         # Summary tags are added here by the app (AppDialog.refresh_summary)
-        self.summaryLayout = QtGui.QHBoxLayout()
+        self.summaryLayout = QtWidgets.QHBoxLayout()
         self.summaryLayout.setSpacing(6)
         self.headerLayout.addLayout(self.summaryLayout)
         self.mainLayout.addLayout(self.headerLayout)
 
         # Toolbar (replaces the icon-only side panel)
-        self.toolbarLayout = QtGui.QHBoxLayout()
+        self.toolbarLayout = QtWidgets.QHBoxLayout()
         self.toolbarLayout.setSpacing(6)
 
-        self.addButton = QtGui.QPushButton("Add Selected Comps", Dialog)
+        self.addButton = QtWidgets.QPushButton("Add Selected Comps", Dialog)
         self.addButton.setObjectName("addButton")
         self.addButton.setIcon(self.addIcon)
         self.addButton.setToolTip("Add the comps selected in the Project panel to the render queue")
 
-        self.refreshButton = QtGui.QPushButton("Refresh", Dialog)
+        self.refreshButton = QtWidgets.QPushButton("Refresh", Dialog)
         self.refreshButton.setObjectName("refreshButton")
         self.refreshButton.setIcon(self.refreshIcon)
         self.refreshButton.setToolTip("Reload the table from the After Effects render queue")
 
-        self.clearButton = QtGui.QPushButton("Clear Finished", Dialog)
+        self.clearButton = QtWidgets.QPushButton("Clear Finished", Dialog)
         self.clearButton.setObjectName("clearButton")
         self.clearButton.setIcon(self.clearQueueIcon)
         self.clearButton.setToolTip("Remove finished and stopped items from the After Effects render queue")
 
         # Finished render queue items are listed but hidden unless this is ticked
-        self.showFinishedCheckBox = QtGui.QCheckBox("Show finished", Dialog)
+        self.showFinishedCheckBox = QtWidgets.QCheckBox("Show finished", Dialog)
         self.showFinishedCheckBox.setObjectName("showFinishedCheckBox")
         self.showFinishedCheckBox.setToolTip("Show render queue items that have already rendered, stopped or failed")
 
-        self.hintLabel = QtGui.QLabel("Select rows, then change a value to apply it to all of them")
+        self.hintLabel = QtWidgets.QLabel("Select rows, then change a value to apply it to all of them")
         self.hintLabel.setObjectName("hintLabel")
         # Gives way first when the window is narrow
-        self.hintLabel.setSizePolicy(QtGui.QSizePolicy.Ignored, QtGui.QSizePolicy.Preferred)
+        self.hintLabel.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         self.hintLabel.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
 
-        self.applyButton = QtGui.QPushButton("Apply to Queue", Dialog)
+        self.applyButton = QtWidgets.QPushButton("Apply to Queue", Dialog)
         self.applyButton.setObjectName("applyButton")
         self.applyButton.setIcon(self.applyIcon)
         self.applyButton.setToolTip("Apply templates, frame ranges and output paths to the AE render queue "
@@ -1030,12 +1030,12 @@ class Ui_Dialog(object):
         self.mainLayout.addWidget(self.compTableWidget, 1)
 
         # Collapsible Panel
-        self.deadlinePanel = CollapsiblePanel("Deadline Settings", QtGui.QVBoxLayout)
+        self.deadlinePanel = CollapsiblePanel("Deadline Settings", QtWidgets.QVBoxLayout)
         self.deadlinePanel.setObjectName("deadlinePanel")
         self.mainLayout.addWidget(self.deadlinePanel)
 
         # Create Tab Widget
-        self.tabWidget = QtGui.QTabWidget(self.deadlinePanel)
+        self.tabWidget = QtWidgets.QTabWidget(self.deadlinePanel)
         self.tabWidget.setObjectName("tabWidget")
         self.tabWidget.setGeometry(QtCore.QRect(10, 10, 400, 300))
 
@@ -1046,26 +1046,26 @@ class Ui_Dialog(object):
         logger.debug("Creating Deadline Panel")
 
         # Create Deadline Base Settings Tab
-        self.deadlineBaseSettingsTab = QtGui.QWidget()
+        self.deadlineBaseSettingsTab = QtWidgets.QWidget()
         self.deadlineBaseSettingsTab.setObjectName("deadlineBaseSettingsTab")
         self.tabWidget.addTab(self.deadlineBaseSettingsTab, "Settings")
-        self.deadlineBaseSettingsTab.setLayout(QtGui.QVBoxLayout())
+        self.deadlineBaseSettingsTab.setLayout(QtWidgets.QVBoxLayout())
         self.deadlineBaseSettingsTab.layout().setContentsMargins(0, 10, 0, 0)
         self.deadlineBaseSettingsTab.layout().setSpacing(0)
 
         # Create Deadline Advanced Settings Tab
-        self.deadlineAdvancedSettingsTab = QtGui.QWidget()
+        self.deadlineAdvancedSettingsTab = QtWidgets.QWidget()
         self.deadlineAdvancedSettingsTab.setObjectName("deadlineAdvancedSettingsTab")
         self.tabWidget.addTab(self.deadlineAdvancedSettingsTab, "Advanced Settings")
-        self.deadlineAdvancedSettingsTab.setLayout(QtGui.QVBoxLayout())
+        self.deadlineAdvancedSettingsTab.setLayout(QtWidgets.QVBoxLayout())
         self.deadlineAdvancedSettingsTab.layout().setContentsMargins(0, 10, 0, 0)
         self.deadlineAdvancedSettingsTab.layout().setSpacing(0)
 
         # Create Deadline Other Options Tab
-        self.deadlineOtherOptionsTab = QtGui.QWidget()
+        self.deadlineOtherOptionsTab = QtWidgets.QWidget()
         self.deadlineOtherOptionsTab.setObjectName("deadlineOtherOptionsTab")
         self.tabWidget.addTab(self.deadlineOtherOptionsTab, "Other Options")
-        self.deadlineOtherOptionsTab.setLayout(QtGui.QVBoxLayout())
+        self.deadlineOtherOptionsTab.setLayout(QtWidgets.QVBoxLayout())
         self.deadlineOtherOptionsTab.layout().setContentsMargins(0, 0, 0, 0)
         self.deadlineOtherOptionsTab.layout().setSpacing(0)
 
@@ -1076,12 +1076,12 @@ class Ui_Dialog(object):
         # Base Settings
         #########################################
         # Use Frame List from Comp
-        self.deadline_use_frame_list_from_comp = QtGui.QCheckBox("Use Frame List from The Comp")
+        self.deadline_use_frame_list_from_comp = QtWidgets.QCheckBox("Use Frame List from The Comp")
         self.deadline_use_frame_list_from_comp.setObjectName("use_frame_list_from_comp")
         self.deadline_use_frame_list_from_comp.setToolTip("Use Frame List from The Comp")
 
         # Frame List
-        self.deadline_frame_list = QtGui.QLineEdit()
+        self.deadline_frame_list = QtWidgets.QLineEdit()
         self.deadline_frame_list.setObjectName("frame_list")
         self.deadline_frame_list.setPlaceholderText("1001 - 1100")
         self.deadline_frame_list.setToolTip("Frame List")
@@ -1095,7 +1095,7 @@ class Ui_Dialog(object):
         self.deadline_use_frame_list_from_comp.setChecked(True)
 
         # Frames Per Task
-        self.deadline_frames_per_task = QtGui.QLineEdit()
+        self.deadline_frames_per_task = QtWidgets.QLineEdit()
         self.deadline_frames_per_task.setObjectName("frames_per_task")
         self.deadline_frames_per_task.setPlaceholderText("15")
         self.deadline_frames_per_task.setToolTip("Frames Per Task")
@@ -1105,43 +1105,43 @@ class Ui_Dialog(object):
         # Job Scheduling
         ##################
         # Pool
-        self.deadline_pool = QtGui.QComboBox()
+        self.deadline_pool = QtWidgets.QComboBox()
         self.deadline_pool.setObjectName("pool")
         self.deadline_pool.setToolTip("Pool")
 
         # Secondary Pool
-        self.deadline_secondary_pool = QtGui.QComboBox()
+        self.deadline_secondary_pool = QtWidgets.QComboBox()
         self.deadline_secondary_pool.setObjectName("secondary_pool")
         self.deadline_secondary_pool.setToolTip("Secondary Pool")
 
         # Group
-        self.deadline_group = QtGui.QComboBox()
+        self.deadline_group = QtWidgets.QComboBox()
         self.deadline_group.setObjectName("group")
         self.deadline_group.setToolTip("Group")
 
         # Priority
-        self.deadline_priority = QtGui.QLineEdit()
+        self.deadline_priority = QtWidgets.QLineEdit()
         self.deadline_priority.setObjectName("priority")
         self.deadline_priority.setPlaceholderText("30")
         self.deadline_priority.setToolTip("Priority")
         self.deadline_priority.validator = QtGui.QIntValidator(0, 100, self.deadline_priority)
 
         # Machine Limit
-        self.deadline_machine_limit = QtGui.QLineEdit()
+        self.deadline_machine_limit = QtWidgets.QLineEdit()
         self.deadline_machine_limit.setObjectName("machine_limit")
         self.deadline_machine_limit.setPlaceholderText("0")
         self.deadline_machine_limit.setToolTip("Machine Limit")
         self.deadline_machine_limit.validator = QtGui.QIntValidator(0, 100, self.deadline_machine_limit)
 
         # Concurrent Tasks
-        self.deadline_concurrent_tasks = QtGui.QLineEdit()
+        self.deadline_concurrent_tasks = QtWidgets.QLineEdit()
         self.deadline_concurrent_tasks.setObjectName("concurrent_tasks")
         self.deadline_concurrent_tasks.setPlaceholderText("1")
         self.deadline_concurrent_tasks.setToolTip("Concurrent Tasks")
         self.deadline_concurrent_tasks.validator = QtGui.QIntValidator(1, 100, self.deadline_concurrent_tasks)
 
         # Task Timeout
-        self.deadline_task_timeout = QtGui.QLineEdit()
+        self.deadline_task_timeout = QtWidgets.QLineEdit()
         self.deadline_task_timeout.setObjectName("task_timeout")
         self.deadline_task_timeout.setPlaceholderText("0")
         self.deadline_task_timeout.setToolTip("Task Timeout")
@@ -1161,7 +1161,7 @@ class Ui_Dialog(object):
         self.deadline_dependencies.setEnabled(False)
 
         # Comment
-        self.deadline_comment = QtGui.QLineEdit()
+        self.deadline_comment = QtWidgets.QLineEdit()
         self.deadline_comment.setObjectName("comment")
         self.deadline_comment.setToolTip("Comment")
         self.deadline_comment.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression("[^<>*|\"?\\/:]+"), self.deadline_comment))
@@ -1172,29 +1172,29 @@ class Ui_Dialog(object):
         self.deadline_machine_list.set_tooltip("Machine List")
 
         # On Job Complete
-        self.deadline_on_job_complete = QtGui.QComboBox()
+        self.deadline_on_job_complete = QtWidgets.QComboBox()
         self.deadline_on_job_complete.setObjectName("on_job_complete")
 
         # Submit As Suspended
-        self.deadline_submit_as_suspended = QtGui.QCheckBox("Submit As Suspended")
+        self.deadline_submit_as_suspended = QtWidgets.QCheckBox("Submit As Suspended")
         self.deadline_submit_as_suspended.setObjectName("submit_as_suspended")
         self.deadline_submit_as_suspended.setToolTip("Submit As Suspended")
 
         # Machine List is a deny list
-        self.deadline_machine_list_deny = QtGui.QCheckBox("Machine List is a Deny List")
+        self.deadline_machine_list_deny = QtWidgets.QCheckBox("Machine List is a Deny List")
         self.deadline_machine_list_deny.setObjectName("machine_list_deny")
         self.deadline_machine_list_deny.setToolTip("Machine List is a Deny List")
 
         # Group Submissions
-        self.deadline_group_submissions = QtGui.QCheckBox("Group Submissions")
+        self.deadline_group_submissions = QtWidgets.QCheckBox("Group Submissions")
         self.deadline_group_submissions.setObjectName("group_submissions")
         self.deadline_group_submissions.setToolTip("Group Submissions Together Under Scene Name")
 
         # Main Layout for the deadline base settings
-        self.deadlineBaseSettingsLayout = QtGui.QHBoxLayout()
+        self.deadlineBaseSettingsLayout = QtWidgets.QHBoxLayout()
 
         # Column1
-        self.deadlineBaseSettingsFormLayout1 = QtGui.QFormLayout()
+        self.deadlineBaseSettingsFormLayout1 = QtWidgets.QFormLayout()
         self.deadlineBaseSettingsFormLayout1.setContentsMargins(10, 5, 10, 5)
         self.deadlineBaseSettingsFormLayout1.setSpacing(5)
 
@@ -1207,7 +1207,7 @@ class Ui_Dialog(object):
         self.deadlineBaseSettingsFormLayout1.addRow("Group:", self.deadline_group)
 
         # Column2
-        self.deadlineBaseSettingsFormLayout2 = QtGui.QFormLayout()
+        self.deadlineBaseSettingsFormLayout2 = QtWidgets.QFormLayout()
         self.deadlineBaseSettingsFormLayout2.setContentsMargins(10, 5, 10, 5)
         self.deadlineBaseSettingsFormLayout2.setSpacing(5)
 
@@ -1220,7 +1220,7 @@ class Ui_Dialog(object):
         self.deadlineBaseSettingsFormLayout2.addRow("Dependencies:", self.deadline_dependencies)
 
         # Column3
-        self.deadlineBaseSettingsFormLayout3 = QtGui.QFormLayout()
+        self.deadlineBaseSettingsFormLayout3 = QtWidgets.QFormLayout()
         self.deadlineBaseSettingsFormLayout3.setContentsMargins(10, 5, 10, 5)
         self.deadlineBaseSettingsFormLayout3.setSpacing(5)
 
@@ -1245,15 +1245,15 @@ class Ui_Dialog(object):
         ###############################
 
         # Advanced Settings main layout
-        self.deadlineAdvancedSettingsLayout = QtGui.QVBoxLayout()
+        self.deadlineAdvancedSettingsLayout = QtWidgets.QVBoxLayout()
         self.deadlineAdvancedSettingsLayout.setContentsMargins(10, 10, 10, 5)
         self.deadlineAdvancedSettingsLayout.setSpacing(5)
         self.deadlineAdvancedSettingsLayout.setObjectName("advanced_settings_layout")
         self.deadlineAdvancedSettingsTab.layout().addLayout(self.deadlineAdvancedSettingsLayout)
 
         # Advanced Options layout
-        self.deadlineAdvancedOptionsLayout = QtGui.QHBoxLayout()
-        self.deadlineAdvancedOptionsFrame = QtGui.QGroupBox()
+        self.deadlineAdvancedOptionsLayout = QtWidgets.QHBoxLayout()
+        self.deadlineAdvancedOptionsFrame = QtWidgets.QGroupBox()
         self.deadlineAdvancedOptionsFrame.setObjectName("advanced_options_frame")
         self.deadlineAdvancedOptionsFrame.setLayout(self.deadlineAdvancedOptionsLayout)
         self.deadlineAdvancedOptionsFrame.setContentsMargins(0, 0, 0, 0)
@@ -1263,91 +1263,91 @@ class Ui_Dialog(object):
         self.deadlineAdvancedSettingsLayout.addWidget(self.deadlineAdvancedOptionsFrame)
 
         # Column 1
-        self.deadlineAdvancedOptionsColumn1 = QtGui.QFormLayout()
+        self.deadlineAdvancedOptionsColumn1 = QtWidgets.QFormLayout()
         self.deadlineAdvancedOptionsColumn1.setContentsMargins(2, 2, 2, 2)
         self.deadlineAdvancedOptionsColumn1.setSpacing(5)
         self.deadlineAdvancedOptionsColumn1.setObjectName("advanced_options_column_1")
         self.deadlineAdvancedOptionsFrame.layout().addLayout(self.deadlineAdvancedOptionsColumn1)
 
         # Column 2
-        self.deadlineAdvancedOptionsColumn2 = QtGui.QFormLayout()
+        self.deadlineAdvancedOptionsColumn2 = QtWidgets.QFormLayout()
         self.deadlineAdvancedOptionsColumn2.setContentsMargins(2, 2, 2, 2)
         self.deadlineAdvancedOptionsColumn2.setSpacing(5)
         self.deadlineAdvancedOptionsColumn2.setObjectName("advanced_options_column_2")
         self.deadlineAdvancedOptionsFrame.layout().addLayout(self.deadlineAdvancedOptionsColumn2)
 
         # Column 3
-        self.deadlineAdvancedOptionsColumn3 = QtGui.QFormLayout()
+        self.deadlineAdvancedOptionsColumn3 = QtWidgets.QFormLayout()
         self.deadlineAdvancedOptionsColumn3.setContentsMargins(2, 2, 2, 2)
         self.deadlineAdvancedOptionsColumn3.setSpacing(5)
         self.deadlineAdvancedOptionsColumn3.setObjectName("advanced_options_column_3")
         self.deadlineAdvancedOptionsFrame.layout().addLayout(self.deadlineAdvancedOptionsColumn3)
 
         # Comps are dependent on previous comps
-        self.deadline_comps_dependent = QtGui.QCheckBox("Comps Are Dependent On Previous Comps")
+        self.deadline_comps_dependent = QtWidgets.QCheckBox("Comps Are Dependent On Previous Comps")
         self.deadline_comps_dependent.setObjectName("comps_dependent")
 
         # Submit Entire Render Queue As One Job
-        self.deadline_submit_entire_render_queue = QtGui.QCheckBox("Submit Entire Render Queue As One Job")
+        self.deadline_submit_entire_render_queue = QtWidgets.QCheckBox("Submit Entire Render Queue As One Job")
         self.deadline_submit_entire_render_queue.setObjectName("submit_entire_render_queue")
 
         # Ignore Missing Layer Dependencies
-        self.deadline_ignore_missing_layer_dependencies = QtGui.QCheckBox("Ignore Missing Layer Dependencies")
+        self.deadline_ignore_missing_layer_dependencies = QtWidgets.QCheckBox("Ignore Missing Layer Dependencies")
         self.deadline_ignore_missing_layer_dependencies.setObjectName("ignore_missing_layer_dependencies")
 
         # Ignore Missing Effect References
-        self.deadline_ignore_missing_effect_references = QtGui.QCheckBox("Ignore Missing Effect References")
+        self.deadline_ignore_missing_effect_references = QtWidgets.QCheckBox("Ignore Missing Effect References")
         self.deadline_ignore_missing_effect_references.setObjectName("ignore_missing_effect_references")
 
         # Override Fail On Existing AE Process
-        self.deadline_override_fail_on_existing_ae_process = QtGui.QCheckBox("Override Fail On Existing AE Process")
+        self.deadline_override_fail_on_existing_ae_process = QtWidgets.QCheckBox("Override Fail On Existing AE Process")
         self.deadline_override_fail_on_existing_ae_process.setObjectName("override_fail_on_existing_ae_process")
 
         # Ignore GPU Acceleration Warning
-        self.deadline_ignore_gpu_acceleration_warning = QtGui.QCheckBox("Ignore GPU Acceleration Warning")
+        self.deadline_ignore_gpu_acceleration_warning = QtWidgets.QCheckBox("Ignore GPU Acceleration Warning")
         self.deadline_ignore_gpu_acceleration_warning.setObjectName("ignore_gpu_acceleration_warning")
 
         # Render First And Last Frames of The Comp First
-        self.deadline_render_first_and_last_frames = QtGui.QCheckBox(
+        self.deadline_render_first_and_last_frames = QtWidgets.QCheckBox(
             "Render First And Last Frames of The Comp First")
         self.deadline_render_first_and_last_frames.setObjectName("render_first_and_last_frames")
         self.deadline_render_first_and_last_frames.setEnabled(False)
 
         # Multi-Process Rendering
-        self.deadline_multi_process_rendering = QtGui.QCheckBox("Multi-Process Rendering")
+        self.deadline_multi_process_rendering = QtWidgets.QCheckBox("Multi-Process Rendering")
         self.deadline_multi_process_rendering.setObjectName("multi_process_rendering")
 
         # Fail On Warning Messages
-        self.deadline_fail_on_warning_messages = QtGui.QCheckBox("Fail On Warning Messages")
+        self.deadline_fail_on_warning_messages = QtWidgets.QCheckBox("Fail On Warning Messages")
         self.deadline_fail_on_warning_messages.setObjectName("fail_on_warning_messages")
 
         # Continue On Missing Footage
-        self.deadline_continue_on_missing_footage = QtGui.QCheckBox("Continue On Missing Footage")
+        self.deadline_continue_on_missing_footage = QtWidgets.QCheckBox("Continue On Missing Footage")
         self.deadline_continue_on_missing_footage.setObjectName("continue_on_missing_footage")
 
         # Fail On Existing AE Process
-        self.deadline_fail_on_existing_ae_process = QtGui.QCheckBox("Fail On Existing AE Process")
+        self.deadline_fail_on_existing_ae_process = QtWidgets.QCheckBox("Fail On Existing AE Process")
         self.deadline_fail_on_existing_ae_process.setObjectName("fail_on_existing_ae_process")
 
         # Include Output File Path
-        self.deadline_include_output_file_path = QtGui.QCheckBox("Include Output File Path")
+        self.deadline_include_output_file_path = QtWidgets.QCheckBox("Include Output File Path")
         self.deadline_include_output_file_path.setObjectName("include_output_file_path")
 
         # Submit Project File With Job
-        self.deadline_submit_project_file_with_job = QtGui.QCheckBox("Submit Project File With Job")
+        self.deadline_submit_project_file_with_job = QtWidgets.QCheckBox("Submit Project File With Job")
         self.deadline_submit_project_file_with_job.setObjectName("submit_project_file_with_job")
 
         # Export XML Project File
-        self.deadline_export_xml_project_file = QtGui.QCheckBox("Export XML Project File")
+        self.deadline_export_xml_project_file = QtWidgets.QCheckBox("Export XML Project File")
         self.deadline_export_xml_project_file.setObjectName("export_xml_project_file")
 
         # Delete XML File After Export
-        self.deadline_delete_xml_file_after_export = QtGui.QCheckBox("Delete XML File After Export")
+        self.deadline_delete_xml_file_after_export = QtWidgets.QCheckBox("Delete XML File After Export")
         self.deadline_delete_xml_file_after_export.setObjectName("delete_xml_file_after_export")
         self.deadline_delete_xml_file_after_export.setEnabled(False)
 
         # Enable Local Rendering
-        self.deadline_enable_local_rendering = QtGui.QCheckBox("Enable Local Rendering")
+        self.deadline_enable_local_rendering = QtWidgets.QCheckBox("Enable Local Rendering")
         self.deadline_enable_local_rendering.setObjectName("enable_local_rendering")
         # Disable editing
         self.deadline_enable_local_rendering.setEnabled(False)
@@ -1377,24 +1377,24 @@ class Ui_Dialog(object):
         # Other Options
         #################################
         # Other Options main layout
-        self.deadlineOtherOptionsLayout = QtGui.QVBoxLayout()
+        self.deadlineOtherOptionsLayout = QtWidgets.QVBoxLayout()
         self.deadlineOtherOptionsLayout.setContentsMargins(10, 5, 10, 5)
         self.deadlineOtherOptionsLayout.setSpacing(5)
         self.deadlineOtherOptionsLayout.setObjectName("other_options_layout")
         self.deadlineOtherOptionsTab.layout().addLayout(self.deadlineOtherOptionsLayout)
 
         # Horizontal Layout for the other options
-        self.deadlineOtherOptionsLayout1 = QtGui.QHBoxLayout()
+        self.deadlineOtherOptionsLayout1 = QtWidgets.QHBoxLayout()
 
         # Multi-Machine Rendering Frame
-        self.deadlineMultiMachineFrame = QtGui.QGroupBox()
+        self.deadlineMultiMachineFrame = QtWidgets.QGroupBox()
         self.deadlineMultiMachineFrame.setObjectName("multi_machine_frame")
         self.deadlineMultiMachineFrame.setTitle("Multi-Machine Rendering")
-        self.deadlineMultiMachineLayout = QtGui.QVBoxLayout()
+        self.deadlineMultiMachineLayout = QtWidgets.QVBoxLayout()
         self.deadlineMultiMachineFrame.setLayout(self.deadlineMultiMachineLayout)
 
         # Multi-Machine Rendering Options
-        self.deadline_multi_machine_rendering = QtGui.QCheckBox("Enable Multi-Machine Rendering")
+        self.deadline_multi_machine_rendering = QtWidgets.QCheckBox("Enable Multi-Machine Rendering")
         self.deadline_multi_machine_rendering.setObjectName("multi_machine_rendering")
         self.deadline_multi_machine_number_of_machines = LineEditSlider()
         self.deadline_multi_machine_number_of_machines.setObjectName("multi_machine_number_of_machines")
@@ -1413,11 +1413,11 @@ class Ui_Dialog(object):
             )
         )
         # Output file checking
-        self.deadlineOutputFileChecking = QtGui.QGroupBox()
+        self.deadlineOutputFileChecking = QtWidgets.QGroupBox()
         self.deadlineOutputFileChecking.setObjectName("output_file_checking")
         self.deadlineOutputFileChecking.setTitle("Output File Checking")
         self.deadlineOutputFileChecking.setToolTip("Output File Checking")
-        self.deadlineOutputFileCheckingLayout = QtGui.QVBoxLayout()
+        self.deadlineOutputFileCheckingLayout = QtWidgets.QVBoxLayout()
         self.deadlineOutputFileChecking.setLayout(self.deadlineOutputFileCheckingLayout)
 
         # Output File Checking Options
@@ -1428,11 +1428,11 @@ class Ui_Dialog(object):
         self.deadline_minimum_file_size.set_value(0)
         self.deadline_minimum_file_size.setToolTip("Minimum File Size")
 
-        self.deadline_delete_files_under_minimum_size = QtGui.QCheckBox("Delete Files Under Minimum File Size")
+        self.deadline_delete_files_under_minimum_size = QtWidgets.QCheckBox("Delete Files Under Minimum File Size")
         self.deadline_delete_files_under_minimum_size.setObjectName("delete_files_under_minimum_size")
         self.deadline_delete_files_under_minimum_size.setToolTip("Delete Files Under Minimum File Size")
 
-        self.deadline_fail_on_missing_output = QtGui.QCheckBox("Fail On Missing Output")
+        self.deadline_fail_on_missing_output = QtWidgets.QCheckBox("Fail On Missing Output")
         self.deadline_fail_on_missing_output.setObjectName("fail_on_missing_output")
         self.deadline_fail_on_missing_output.setToolTip("Fail On Missing Output")
         self.deadline_fail_on_missing_output.setChecked(True)
@@ -1443,14 +1443,14 @@ class Ui_Dialog(object):
         self.deadlineOutputFileCheckingLayout.addWidget(self.deadline_fail_on_missing_output)
 
         # Memory Management Frame
-        self.deadlineMemoryManagementFrame = QtGui.QGroupBox()
+        self.deadlineMemoryManagementFrame = QtWidgets.QGroupBox()
         self.deadlineMemoryManagementFrame.setObjectName("memory_management_frame")
         self.deadlineMemoryManagementFrame.setTitle("Memory Management")
-        self.deadlineMemoryManagementLayout = QtGui.QVBoxLayout()
+        self.deadlineMemoryManagementLayout = QtWidgets.QVBoxLayout()
         self.deadlineMemoryManagementFrame.setLayout(self.deadlineMemoryManagementLayout)
 
         # Memory Management Options
-        self.deadline_enable_memory_management = QtGui.QCheckBox("Enable Memory Management")
+        self.deadline_enable_memory_management = QtWidgets.QCheckBox("Enable Memory Management")
         self.deadline_enable_memory_management.setObjectName("enable_memory_management")
         self.deadline_enable_memory_management.setToolTip("Enable Memory Management")
 
@@ -1493,18 +1493,18 @@ class Ui_Dialog(object):
         self.mainLayout.addWidget(self.progressBar)
 
         # Footer buttons: Close, Render Locally, Submit to Deadline (primary)
-        self.buttonsLayout = QtGui.QHBoxLayout()
+        self.buttonsLayout = QtWidgets.QHBoxLayout()
         self.buttonsLayout.setObjectName("buttonsLayout")
         self.buttonsLayout.setSpacing(8)
 
-        self.cancelButton = QtGui.QPushButton("Close", Dialog)
+        self.cancelButton = QtWidgets.QPushButton("Close", Dialog)
         self.cancelButton.setObjectName("cancelButton")
 
-        self.renderButton = QtGui.QPushButton("Render Locally", Dialog)
+        self.renderButton = QtWidgets.QPushButton("Render Locally", Dialog)
         self.renderButton.setObjectName("renderButton")
         self.renderButton.setToolTip("Apply to the queue, save a render scene and render in this After Effects")
 
-        self.submitButton = QtGui.QPushButton("Submit to Deadline", Dialog)
+        self.submitButton = QtWidgets.QPushButton("Submit to Deadline", Dialog)
         self.submitButton.setObjectName("submitButton")
         self.submitButton.setToolTip("Apply to the queue, save a render scene per comp and submit to Deadline")
         self.submitButton.setProperty("primary", True)

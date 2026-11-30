@@ -142,8 +142,10 @@ def test_single_frame_writes_one_file(make_session, no_folders):
 
 def test_add_remove_requeue_and_clear(make_session):
     session = make_session()
-    assert session.add_selected_comps() == 2
-    assert len(session.snapshot["items"]) == 6
+    # 101 is queued already; 102 only has a farm (unqueued) item, so it's added again
+    assert session.add_selected_comps() == 1
+    assert session.add_selected_comps() == 0
+    assert len(session.snapshot["items"]) == 5
 
     done = next(i for i in session.snapshot["items"] if i["compId"] == 104)
     farm = next(i for i in session.snapshot["items"] if i["compId"] == 102 and i["comment"])
@@ -156,7 +158,7 @@ def test_add_remove_requeue_and_clear(make_session):
     assert session.clear_finished() == 1   # the Done item
     assert [i["status"] for i in session.snapshot["items"]].count(base.DONE) == 0
     session.remove([base.locator(session.snapshot["items"][0])])
-    assert len(session.snapshot["items"]) == 5
+    assert len(session.snapshot["items"]) == 4
 
 
 def test_clear_finished_removes_completed_farm_jobs(make_session):

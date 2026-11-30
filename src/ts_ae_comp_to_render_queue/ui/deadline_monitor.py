@@ -11,13 +11,14 @@ from it whenever the window opens.
 DeadlineJobMonitor asks the Deadline Web Service (DeadlineConnect) about all followed jobs in
 one request, on a worker thread, every POLL_MS while the window is open.
 """
-import sgtk
-from sgtk.platform.qt import QtCore
+import logging
 
-logger = sgtk.platform.get_logger(__name__)
+from qtpy import QtCore
 
-# The pure parts live in jobs.py (no Qt); re-exported for the window until it's ported.
-from .jobs import (COMPLETED, FAILED, NOT_FOUND, QUEUED, RENDERING, STATES, SUSPENDED,  # noqa: E402,F401
+logger = logging.getLogger(__name__)
+
+# The pure parts live in services/deadline/jobs.py (no Qt); re-exported for the window.
+from ..services.deadline.jobs import (COMPLETED, FAILED, NOT_FOUND, QUEUED, RENDERING, STATES, SUSPENDED,  # noqa: E402,F401
                    TAG_RE, UNKNOWN, clear_tag, fetch_jobs, job_info, read_tag, write_tag)
 
 

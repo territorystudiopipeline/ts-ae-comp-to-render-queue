@@ -4,6 +4,7 @@ Command line, for checking the After Effects layer on a real machine without the
     python -m ts_ae_comp_to_render_queue ping      --ae-version 26.0
     python -m ts_ae_comp_to_render_queue snapshot  --ae-version 26.0 [--json]
     python -m ts_ae_comp_to_render_queue selftest  --ae-version 26.0
+    python -m ts_ae_comp_to_render_queue demo      (the window on a demo project, no After Effects)
 
 Talks to the open After Effects through AfterFX.com (Windows), found from --ae-version or given
 with --afterfx. ``ping`` and ``snapshot`` only read. ``selftest`` checks the After Effects behaviour
@@ -43,11 +44,23 @@ def _print_snapshot(snap, out):
             "; ".join("%s -> %s" % (m["name"], m["path"]) for m in item["outputModules"])))
 
 
+def run_demo():
+    """The window on the in-memory demo project (needs QtPy and a Qt binding)."""
+    from qtpy import QtWidgets
+
+    from .testing.demo_project import demo_session
+    from .ui.window import open_window
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+    open_window(demo_session())
+    return app.exec_()
+
+
 def main(argv=None, out=None):
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog="ts_ae_comp_to_render_queue",
                                      description="Render queue tool %s: After Effects checks." % __version__)
-    parser.add_argument("command", choices=("ping", "snapshot", "selftest"))
+    parser.add_argument("command", choices=("ping", "snapshot", "selftest", "demo"))
     parser.add_argument("--ae-version", help="After Effects version, e.g. 26.0 (finds AfterFX.com)")
     parser.add_argument("--afterfx", help="AfterFX.com to use instead of finding it")
     parser.add_argument("--timeout", type=float, default=120, help="seconds to wait for After Effects")
@@ -58,6 +71,8 @@ def main(argv=None, out=None):
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING)
 
+    if args.command == "demo":
+        return run_demo()
     if not (args.ae_version or args.afterfx):
         parser.error("give --ae-version or --afterfx")
     host = _host(args)

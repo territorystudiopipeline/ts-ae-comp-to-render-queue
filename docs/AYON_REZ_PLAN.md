@@ -1,6 +1,6 @@
 # Plan: render queue tool as a rez package, published through AYON
 
-Status: **agreed; phases 1 (rez package) and 2 (After Effects host) done** on the `AyonConversion` branch. Pieces
+Status: **agreed; phases 1 (rez package), 2 (After Effects host) and 3 (services and window) done** on the `AyonConversion` branch. Pieces
 marked *(exists)* are built; everything else is still to do.
 
 ## 1. Goals
@@ -74,7 +74,7 @@ src/ts_ae_comp_to_render_queue/
   services/
     session.py     the only object the UI holds
     planner.py     rows + settings -> a batch of host ops + output paths (preview before apply)
-    local_render.py   (from render_monitor.py)
+    render_follower.py, frames.py   (from render_monitor.py; the Qt part is ui/render_monitor.py)
     deadline/      submit.py, monitor.py (from dialog.py and deadline_monitor.py)
     publish.py     instance plan (from ayon_publish.py, exists)
   integrations/
@@ -358,7 +358,7 @@ and the other defaults stay per project. Output paths are unchanged, so nothing 
 | 0. Spikes | S1, S3, S4 (section 10); D4 | results recorded here |
 | 1. Rez package skeleton | layout, `package.py`, CMake, existing modules moved, SGTK files removed, tests run | `rez build` works and the tests pass in a rez environment |
 | 2. After Effects host *(done, except the check in a real After Effects)* | JSX library, both transports, mock tests, local render monitor on the new host | queue snapshot, apply and render work in After Effects through `AfterFX.com` |
-| 3. Services and UI port *(services done; window port in progress)* | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end against After Effects outside AYON |
+| 3. Services and UI port *(done, except the check in a real After Effects)* | session, planner, Deadline services; window on qtpy with no `sgtk` or `engine.adobe` | the tool works end to end against After Effects outside AYON |
 | 4. AYON integration | creator, naming rules, context picker, publish plug-ins, render pool attribute, `launch.show()` | the creator works from the Publisher with the Script Editor as the launcher |
 | 5. Entry point | fork (panel, `enabled`, creator paths if needed); package added to the After Effects request in `ayon-launch-environment` (by its owners) | button opens the tool in a test bundle; version switching works |
 | 6. Pilot | one project, AYON's render creator off, checklist run by an artist | sign-off |

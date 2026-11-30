@@ -1,109 +1,72 @@
-# Copyright (c) 2013 Shotgun Software Inc.
-#
-# CONFIDENTIAL AND PROPRIETARY
-#
-# This work is provided "AS IS" and subject to the Shotgun Pipeline Toolkit
-# Source Code License included in this distribution package. See LICENSE.
-# By accessing, using, copying or modifying this work you indicate your
-# agreement to the Shotgun Pipeline Toolkit Source Code License. All rights
-# not expressly granted therein are reserved by Shotgun Software Inc.
-import getpass
-import logging
-import ntpath
-import posixpath
-import shutil
-import subprocess
+# Copyright (c) 2026 Territory Studio
+"""
+The render queue window.
 
-import sgtk
+It only talks to After Effects, Deadline and the file system through the session
+(services/session.py): rows keep a row key, and each key maps to the item's latest snapshot and
+locator, never to a live After Effects object. Work that takes a while (render scenes, manifests,
+Deadline submission) runs on worker threads through the session's ``run_*`` methods.
+"""
+import logging
 import os
 import re
+import subprocess
 import time
-from contextlib import contextmanager
 import traceback
 
-# by importing QT from sgtk rather than directly, we ensure that
-# the code will be compatible with both PySide and PyQt.
-from sgtk.platform.qt import QtCore, QtGui
+from qtpy import QtCore, QtGui, QtWidgets
+
+from ..host import base
+from ..services import frame_ranges
+from ..services.render_follower import RenderFollower
+from ..services.session import SessionError
+from . import deadline_monitor
+from . import render_monitor
 from .layout import Ui_Dialog, ItemSelectionDialog, ElidedLabel
 from .theme import StatusTag, build_stylesheet
-from ..host.aftereffects import afterfx
-from ..services import local_render as render_monitor
-from ..services.deadline import monitor as deadline_monitor
 
-# standard toolkit logger
-logger = sgtk.platform.get_logger(__name__)
+logger = logging.getLogger(__name__)
 
 STATUS_TITLES = {"done": "Done", "stopped": "Stopped", "failed": "Failed"}
 
 
-def show_dialog(app_instance):
-    """
-    Shows the main dialog window.
-    """
-    # in order to handle UIs seamlessly, each toolkit engine has methods for launching
-    # different types of windows. By using these methods, your windows will be correctly
-    # decorated and handled in a consistent fashion by the system.
 
-    # we pass the dialog class to this method and leave the actual construction
-    # to be carried out by toolkit.
-    app_instance.engine.show_dialog("Add Selected Comps to Render Queue...", app_instance, AppDialog)
-
-
-class AppDialog(QtGui.QWidget):
+class AppDialog(QtWidgets.QWidget):
     """
-    Main application dialog window
+    The render queue window. Build it with a session (services/session.py).
     """
-    CUSTOM_TEXT = "Custom frame range"
-    COMP_TEXT = 'Comp frame range'
-    WORK_AREA_TEXT = 'Work area frame range'
-    SINGLE_FRAME_TEXT = 'Single frame'
+    CUSTOM_TEXT = frame_ranges.LABELS[frame_ranges.CUSTOM]
+    COMP_TEXT = frame_ranges.LABELS[frame_ranges.COMP]
+    WORK_AREA_TEXT = frame_ranges.LABELS[frame_ranges.WORK_AREA]
+    SINGLE_FRAME_TEXT = frame_ranges.LABELS[frame_ranges.SINGLE]
+    MODES_BY_LABEL = dict((label, mode) for mode, label in frame_ranges.LABELS.items())
 
-    def __init__(self):
+    def __init__(self, session, parent=None):
         """
-        Constructor
+        :param session: services.session.Session, already pointed at the After Effects project.
         """
-        # first, call the base class and let it do its thing.
-        QtGui.QWidget.__init__(self)
+        QtWidgets.QWidget.__init__(self, parent)
 
-        # now load in the UI that was created in the UI designer
         self.ui = Ui_Dialog()
         self.ui.setupUi(self)
 
-        # most of the useful accessors are available through the Application class instance
-        # it is often handy to keep a reference to this. You can get it via the following method:
-        self._app = sgtk.platform.current_bundle()
-        self.adobe = self._app.engine.adobe
+        self.session = session
+        settings = session.settings
+        snapshot = session.snapshot or session.refresh()
+        self.ae_version = snapshot["project"].get("hostVersion") or ""
+        self.project_name = session.context.project_label
+        logger.info("Render queue window: project %s, After Effects %s", self.project_name, self.ae_version)
 
-        self.ae_version = self.adobe.app.version
-        self.current_project = self._app.context.project
-        self.project_id = self.current_project["id"]
-        self.project_name = self.current_project["name"]
-        self.project_code = None
+        self.first_frame = settings.get("default_first_frame")
+        self.last_frame = settings.get("default_last_frame")
+        self.deadline_defaults = settings.get("deadline_defaults")
+        self.deadline_host = settings.get("deadline_host")
+        self.deadline_port = settings.get("deadline_port")
+        self.qsettings_ignore_list = settings.get("qsettings_ignore_list") or []
+        self.render_preset_movie_formats = settings.get("render_preset_movie_formats")
 
-        logger.debug(f"Current Project: {self.current_project}")
-        logger.debug(f"Project ID: {self.project_id}")
-        logger.debug(f"AE Version: {self.ae_version}")
-
-        # logging happens via a standard toolkit logger
-        logger.info("Launching Add to render Queue Application...")
-
-        # via the self._app handle we can for example access:
-        # - The engine, via self._app.engine
-        # - A Shotgun API instance, via self._app.shotgun
-        # - An Sgtk API instance, via self._app.sgtk
-
-        # Get Settings
-        self.first_frame = self._app.get_setting('default_first_frame')
-        self.last_frame = self._app.get_setting('default_last_frame')
-        self.deadline_defaults = self._app.get_setting('deadline_defaults')
-        self.deadline_host = self._app.get_setting('deadline_host')
-        self.deadline_port = self._app.get_setting('deadline_port')
-        self.qsettings_ignore_list = self._app.get_setting('qsettings_ignore_list')
-        self.render_preset_movie_formats = self._app.get_setting('render_preset_movie_formats')
-
-        # After Effects script runs (AfterFX.com -ro). Both settings are optional.
-        self._afterfx_path = None
-        self.afterfx_timeout = self._app.get_setting('afterfx_timeout', 0) or afterfx.DEFAULT_TIMEOUT
+        # Rows: row key -> the item's latest snapshot (see row_item / row_locator)
+        self._items_by_key = {}
 
         # Background work tracking (see is_busy / closeEvent)
         self._busy_count = 0
@@ -114,14 +77,10 @@ class AppDialog(QtGui.QWidget):
         self.thread_log = GuiThreadLogRelay(logger, parent=self)
 
         # Deadline variables
-        self.deadline_error_message = ""
-        self.ae_default_pool = None
+        self.ae_default_pool = session.context.render_pool or "none"
         self.deadline_settings_initialized = False
 
-        # lastly, set up our very basic UI
-        # self.ui.context.setText("Current Context: %s" % self._app.context)
         self.populate_presets()
-        self.populate_sg_fields()
 
         # Flags for multi-row propagation behavior.
         self._is_propagating_table_edit = False
@@ -131,13 +90,13 @@ class AppDialog(QtGui.QWidget):
         # (rows that finish while the window is open stay visible). Rows get a key so a local
         # render can update them by key rather than by row number.
         self._row_key_counter = 0
-        self._session_finished_indices = set()
+        self._session_finished = set()   # (comp id, output path) of items finished in this window
         self._render_monitor = None
         # Deadline jobs of submitted items (job ID in the item's comment, see deadline_monitor)
         self._deadline_monitor = None
         self._farm_jobs = {}             # job ID -> latest info from Deadline
         self._farm_done_this_session = set()
-        self._submitted_jobs = []        # (row, job ID) from the running submission
+        self._submitted_jobs = []        # (row key, job ID) from the running submission
         self._pending_tags = {}          # job ID -> state to write into the item comment
         self._tag_timer = QtCore.QTimer(self)
         self._tag_timer.setSingleShot(True)
@@ -164,7 +123,7 @@ class AppDialog(QtGui.QWidget):
 
         self.connect_signals_and_slots()
 
-        # Create render queue items
+        # Add the comps selected in the Project panel, then list the render queue
         self.create_render_queue_items()
 
         # Window size and column widths from last time
@@ -173,25 +132,6 @@ class AppDialog(QtGui.QWidget):
 
         self.update_deadline_summary()
         self.start_deadline_list_fetch()
-
-    def populate_sg_fields(self):
-        """
-            Get the required field info from the project
-        """
-        # Get the project data
-        try:
-            project_data = self._app.shotgun.find_one("Project", [["id", "is", self.project_id]], ["sg_ae_render_pool", 'code'])
-        except Exception as e:
-            logger.error(f"Error getting project data: {e}")
-            project_data = {}
-
-        self.ae_default_pool = project_data.get("sg_ae_render_pool", "none")
-        self.project_code = project_data.get("code", None)
-
-        if self.ae_default_pool == "none":
-            logger.info("Project AE Render Pool Field is not set, defaulting to none")
-        else:
-            logger.info(f"Project AE Render Pool: {self.ae_default_pool}")
 
     def set_deadline_defaults(self):
         """
@@ -210,46 +150,14 @@ class AppDialog(QtGui.QWidget):
 
     def get_scene_name(self, sanitize=False):
         """
-            Get the current scene name from the project file
-
-            Arguments:
-                sanitize (bool): If true, sanitize the scene name
-
-            Returns:
-                str: The current scene name
+            The After Effects project file name ("" when unsaved). sanitize: without the extension
+            and _v### (the key the Deadline panel settings are saved under).
         """
-
-        scene_name = self.adobe.app.project.file.name
-
-        if not(sanitize):
+        scene_name = (self.session.snapshot or {}).get("project", {}).get("name") or ""
+        if not sanitize:
             return scene_name
+        return re.sub(r"_v\d{3}$", "", os.path.splitext(scene_name)[0])
 
-        else:
-            # Remove Ext and version number _v###
-            scene_name = os.path.splitext(scene_name)[0]
-
-            scene_name = re.sub(r'_v\d{3}$', '', scene_name)
-
-            return scene_name
-
-
-    def get_selected_comps(self):
-        """
-            Get the selected comps in the project
-        """
-        comps = []
-
-        # Have to search through all items in the scene because simply calling
-        # project.selection returns read only objects with reduced properties
-        # Loop through the items in the project
-
-        item_collection = self.adobe.app.project.items
-        for item in self._app.engine.iter_collection(item_collection):
-            # Check if the item is selected and is a comp
-            if item.selected and self._app.engine.is_item_of_type(item, "CompItem"):
-                comps.append(item)
-
-        return comps
 
     # Table rows mirror the After Effects render queue, in order:
     #   - QUEUED / NEEDS_OUTPUT / UNQUEUED items are editable rows (Include = the item's render flag)
@@ -268,27 +176,27 @@ class AppDialog(QtGui.QWidget):
         """
         self.ui.compTableWidget.setRowCount(0)
         self.ui.compTableWidget.clearSpans()
+        self._items_by_key = {}
 
-        render_queue = self.adobe.app.project.renderQueue
-        num_items = render_queue.numItems
-        status = self.adobe.RQItemStatus
-        editable = (status.QUEUED, status.NEEDS_OUTPUT, status.UNQUEUED)
+        try:
+            snapshot = self.session.refresh()
+        except base.HostError as e:
+            logger.error("Could not read the render queue: %s", e)
+            self.update_empty_state("Can't read the After Effects render queue:\n\n%s" % e)
+            return
 
-        for i in range(1, num_items + 1):
-            render_queue_item = render_queue.item(i)
-            item_status = render_queue_item.status
-            logger.debug("Render Queue Item %s status: %s" % (i, item_status))
+        for item in snapshot["items"]:
             tag = None
-            if item_status == status.UNQUEUED:
+            if item["status"] == base.UNQUEUED:
                 # Unqueued after a Deadline submission: the comment holds the job
-                tag = deadline_monitor.read_tag(self._safe(lambda: render_queue_item.comment, ""))
+                tag = deadline_monitor.read_tag(item["comment"])
             if tag:
-                self.add_farm_row(render_queue_item, *tag)
-            elif item_status in editable:
-                self.add_table_row(render_queue_item)
+                self.add_farm_row(item, *tag)
+            elif item["status"] in base.EDITABLE_STATUSES:
+                self.add_table_row(item)
             else:
-                self.add_finished_row(render_queue_item, item_status)
-                if i in self._session_finished_indices:
+                self.add_finished_row(item, item["status"])
+                if self._finished_key(item) in self._session_finished:
                     self._set_row_session_finished(self.ui.compTableWidget.rowCount() - 1)
 
         self.apply_finished_filter()
@@ -297,90 +205,119 @@ class AppDialog(QtGui.QWidget):
         self.sync_deadline_monitor()
 
         # Opened (or refreshed) while After Effects is rendering: follow that render too
-        if num_items and self._render_monitor is None and render_queue.rendering:
+        if snapshot["items"] and self._render_monitor is None and snapshot["rendering"]:
             self.start_render_monitor(already_rendering=True)
+
+    # ---------------------------------------------------------------- row data
+
+    def _new_row(self, item):
+        """Insert a row for a snapshot item; returns (row, comp name cell)."""
+        table = self.ui.compTableWidget
+        row = table.rowCount()
+        table.insertRow(row)
+        key = self._next_row_key()
+        self._items_by_key[key] = item
+        comp_name = QtWidgets.QTableWidgetItem(item["comp"]["name"])
+        comp_name.setFlags(comp_name.flags() & ~QtCore.Qt.ItemIsEditable)
+        comp_name.setData(self.ROW_KEY_ROLE, key)
+        table.setItem(row, 0, comp_name)
+        return row, comp_name
+
+    def row_item(self, row):
+        """The snapshot of a row's render queue item, or None."""
+        return self._items_by_key.get(self.row_key(row))
+
+    def row_locator(self, row):
+        item = self.row_item(row)
+        return base.locator(item) if item is not None else None
+
+    @staticmethod
+    def _finished_key(item):
+        paths = [m["path"] for m in item["outputModules"] if m["path"]]
+        return item["compId"], paths[0] if paths else None
+
+    def row_settings(self, row):
+        """A row as plain data for the session (see services/planner.py)."""
+        table = self.ui.compTableWidget
+        include = table.item(row, 6)
+        use_comp_name = table.item(row, 5)
+        frame_mode = table.cellWidget(row, 3)
+        frame_text = table.cellWidget(row, 2)
+        preset = table.cellWidget(row, 4)
+        return {
+            "key": self.row_key(row),
+            "item": self.row_locator(row),
+            "include": include is not None and include.checkState() == QtCore.Qt.Checked,
+            "preset": preset.currentText() if isinstance(preset, QtWidgets.QComboBox) else "",
+            "frame_mode": self.MODES_BY_LABEL.get(frame_mode.currentText()) if isinstance(frame_mode, QtWidgets.QComboBox) else None,
+            "frame_text": frame_text.text() if isinstance(frame_text, QtWidgets.QLineEdit) else "",
+            "use_comp_name": use_comp_name is not None and use_comp_name.checkState() == QtCore.Qt.Checked,
+        }
+
+    def active_rows(self):
+        """The editable rows' settings, in table order."""
+        return [self.row_settings(row) for row in range(self.ui.compTableWidget.rowCount())
+                if not self.is_row_finished(row) and self.row_item(row) is not None]
 
     def add_table_row(self, item):
         """
-            Add a row to the table and populate it with the render queue item data
-
-            :param item: The item to add to the table
+            Add an editable row for a render queue item (snapshot) that can still be changed.
         """
-        # Get the current row position
-        rowPosition = self.ui.compTableWidget.rowCount()
-
-        # Insert a new row
-        self.ui.compTableWidget.insertRow(rowPosition)
-
-        ############################
-        # Create Widgets
-        ############################
-
-        # Add the comp name
-        comp_name = QtGui.QTableWidgetItem(item.comp.name)
-        comp_name.setFlags(comp_name.flags() & ~QtCore.Qt.ItemIsEditable)
-        comp_name.setData(QtCore.Qt.UserRole, item) # Store the render queue item in the user data
-        comp_name.setData(self.ROW_KEY_ROLE, self._next_row_key())
-        self.ui.compTableWidget.setItem(rowPosition, 0, comp_name)
+        rowPosition, comp_name = self._new_row(item)
 
         # Add the status: an empty item (keeps selection/hover working) under a StatusTag
-        statusItem = QtGui.QTableWidgetItem("")
+        statusItem = QtWidgets.QTableWidgetItem("")
         statusItem.setFlags(statusItem.flags() & ~QtCore.Qt.ItemIsEditable)
         self.ui.compTableWidget.setItem(rowPosition, 1, statusItem)
         self.ui.compTableWidget.setCellWidget(rowPosition, 1, StatusTag())
 
-        item_status = item.status
-        if item_status == self.adobe.RQItemStatus.QUEUED:
+        item_status = item["status"]
+        if item_status == base.QUEUED:
             self.set_row_status(rowPosition, "ready", "Template applied", "Template Applied | Ready to Render")
-        elif item_status == self.adobe.RQItemStatus.UNQUEUED:
+        elif item_status == base.UNQUEUED:
             self.set_row_status(rowPosition, "warning", "Not included",
                                 "UNQUEUED - Not Included in Render Queue (tick Include to queue it again)")
-        elif item_status == self.adobe.RQItemStatus.NEEDS_OUTPUT:
+        elif item_status == base.NEEDS_OUTPUT:
             self.set_row_status(rowPosition, "needs_output", "Apply a template", "Template Not Applied | Needs Output")
         else:
             self.set_row_status(rowPosition, "error", "Unknown status", "Unknown | Possible Error")
 
-        # Add Frame Range Input
-        frameRangeLineEdit = QtGui.QLineEdit()
+        # Frame range text
+        frameRangeLineEdit = QtWidgets.QLineEdit()
         self.ui.compTableWidget.setCellWidget(rowPosition, 2, frameRangeLineEdit)
 
-        # Add the frame range ComboBox
-        frameRangeComboBox = QtGui.QComboBox()
+        # Frame range mode
+        frameRangeComboBox = QtWidgets.QComboBox()
         frameRangeComboBox.setFocusPolicy(QtCore.Qt.StrongFocus)  # no focus from the mouse wheel
-        frameRangeComboBox.insertItems(0,[self.WORK_AREA_TEXT, self.COMP_TEXT, self.SINGLE_FRAME_TEXT, self.CUSTOM_TEXT])
+        frameRangeComboBox.insertItems(0, [self.WORK_AREA_TEXT, self.COMP_TEXT, self.SINGLE_FRAME_TEXT, self.CUSTOM_TEXT])
         frameRangeComboBox.setToolTip("Select the frame range to render")
         frameRangeComboBox.installEventFilter(self)
         self.ui.compTableWidget.setCellWidget(rowPosition, 3, frameRangeComboBox)
 
-        # Add the render format dropdown
-        renderFormatDropdown = QtGui.QComboBox()
+        # Render format (preset)
+        renderFormatDropdown = QtWidgets.QComboBox()
         renderFormatDropdown.setFocusPolicy(QtCore.Qt.StrongFocus)  # no focus from the mouse wheel
         renderFormatDropdown.setToolTip("Select the render format template to use")
         renderFormatDropdown.installEventFilter(self)
-
-        # Populate the render format dropdown
         if self.presets:
-            renderFormatDropdown.insertItems(0, self.presets.keys())
-
+            renderFormatDropdown.insertItems(0, list(self.presets.keys()))
         self.ui.compTableWidget.setCellWidget(rowPosition, 4, renderFormatDropdown)
 
-        # Check if the current render format is one of the presets and sets the index
-        # GetSettingsFormat.STRING
-        logger.debug("Testing Module Settings")
-        #currentTemplate = item.outputModule(1).getSettings(self.adobe.GetSettingsFormat.STRING).Name
-        currentTemplate = item.outputModule(1).name
-        logger.debug("Current Template: %s" % currentTemplate)
-        if currentTemplate in self.presets:
-            renderFormatDropdown.setCurrentIndex(renderFormatDropdown.findText(currentTemplate))
+        # Show the item's current template when it's one of the presets
+        modules = item["outputModules"]
+        current_template = modules[0]["name"] if modules else ""
+        if current_template in self.presets:
+            renderFormatDropdown.setCurrentIndex(renderFormatDropdown.findText(current_template))
 
-        # Add the use comp name checkbox
-        useCompNameCheckBox = QtGui.QTableWidgetItem()
+        # Use comp name
+        useCompNameCheckBox = QtWidgets.QTableWidgetItem()
         useCompNameCheckBox.setCheckState(QtCore.Qt.Checked)
         useCompNameCheckBox.setToolTip("Use the comp name as the output file name")
         self.ui.compTableWidget.setItem(rowPosition, 5, useCompNameCheckBox)
 
-        # Connect the signals and slots
-        frameRangeComboBox.currentIndexChanged.connect(lambda: self.refresh_frame_range(frameRangeComboBox, frameRangeLineEdit, item))
+        key = comp_name.data(self.ROW_KEY_ROLE)
+        frameRangeComboBox.currentIndexChanged.connect(
+            lambda *_: self.refresh_frame_range(frameRangeComboBox, frameRangeLineEdit, self._items_by_key.get(key)))
 
         # Propagation signals (currentTextChanged: same as currentIndexChanged[str], and exists in Qt6)
         frameRangeComboBox.currentTextChanged.connect(
@@ -393,14 +330,11 @@ class AppDialog(QtGui.QWidget):
             lambda text, w=frameRangeLineEdit, c=2: self._on_line_edit_edited(w, text, c)
         )
 
-        # Set the default frame range (works on Qt5 and Qt6, unlike emitting by SIGNAL string)
         self.refresh_frame_range(frameRangeComboBox, frameRangeLineEdit, item)
 
-        # Include the render queue item checkbox
-        includeCheckBox = QtGui.QTableWidgetItem()
         # Include mirrors the item's render flag (unticked items are set to UNQUEUED on render)
-        includeCheckBox.setCheckState(
-            QtCore.Qt.Unchecked if item_status == self.adobe.RQItemStatus.UNQUEUED else QtCore.Qt.Checked)
+        includeCheckBox = QtWidgets.QTableWidgetItem()
+        includeCheckBox.setCheckState(QtCore.Qt.Unchecked if item_status == base.UNQUEUED else QtCore.Qt.Checked)
         includeCheckBox.setToolTip("Include this item in the render queue")
         self.ui.compTableWidget.setItem(rowPosition, 6, includeCheckBox)
 
@@ -436,47 +370,34 @@ class AppDialog(QtGui.QWidget):
 
     def finished_status_for(self, item_status):
         """(status key, title) for a render queue status that isn't editable."""
-        status = self.adobe.RQItemStatus
         return {
-            status.DONE: ("done", "Done"),
-            status.USER_STOPPED: ("stopped", "Stopped"),
-            status.ERR_STOPPED: ("failed", "Failed"),
-            status.WILL_CONTINUE: ("stopped", "Will continue"),
-            status.RENDERING: ("busy", "Rendering"),
+            base.DONE: ("done", "Done"),
+            base.USER_STOPPED: ("stopped", "Stopped"),
+            base.ERR_STOPPED: ("failed", "Failed"),
+            base.WILL_CONTINUE: ("stopped", "Will continue"),
+            base.RENDERING: ("busy", "Rendering"),
+            base.UNQUEUED: ("submitted", "Farm"),
         }.get(item_status, ("error", "Unknown"))
 
     @staticmethod
-    def output_paths(render_queue_item):
-        """The output file paths of a render queue item (native paths)."""
-        paths = []
-        try:
-            for i in range(1, render_queue_item.numOutputModules + 1):
-                output_file = render_queue_item.outputModule(i).file
-                if output_file:
-                    paths.append(output_file.fsName)
-        except Exception as e:
-            logger.debug("Could not read output paths: %s" % e)
-        return paths
+    def output_paths(item):
+        """The output file paths of a render queue item (snapshot), native paths."""
+        if not item:
+            return []
+        return [m["path"] for m in item["outputModules"] if m["path"]]
 
     def add_finished_row(self, item, item_status):
         """
             Add a read-only row for a render queue item that isn't editable any more.
         """
         table = self.ui.compTableWidget
-        row = table.rowCount()
-        table.insertRow(row)
-
-        comp_name = QtGui.QTableWidgetItem(self._safe(lambda: item.comp.name, "?"))
-        comp_name.setFlags(comp_name.flags() & ~QtCore.Qt.ItemIsEditable)
-        comp_name.setData(QtCore.Qt.UserRole, item)
-        comp_name.setData(self.ROW_KEY_ROLE, self._next_row_key())
-        table.setItem(row, 0, comp_name)
-        status_item = QtGui.QTableWidgetItem("")
+        row, _ = self._new_row(item)
+        status_item = QtWidgets.QTableWidgetItem("")
         status_item.setFlags(status_item.flags() & ~QtCore.Qt.ItemIsEditable)
         table.setItem(row, 1, status_item)
         table.setCellWidget(row, 1, StatusTag())
         for col in (5, 6):
-            table.setItem(row, col, QtGui.QTableWidgetItem())
+            table.setItem(row, col, QtWidgets.QTableWidgetItem())
 
         outputs = self.output_paths(item)
         self._make_row_read_only(row, outputs)
@@ -488,8 +409,7 @@ class AppDialog(QtGui.QWidget):
             Turn an editable row into a read-only finished row (after it rendered here).
             It stays visible until the table is rebuilt from a fresh queue.
         """
-        outputs = outputs if outputs is not None else self.output_paths(
-            self.ui.compTableWidget.item(row, 0).data(QtCore.Qt.UserRole))
+        outputs = outputs if outputs is not None else self.output_paths(self.row_item(row))
         self._make_row_read_only(row, outputs)
         self._set_row_session_finished(row)
         title = title or STATUS_TITLES.get(status, status)
@@ -520,7 +440,7 @@ class AppDialog(QtGui.QWidget):
             for col in (5, 6):
                 item = table.item(row, col)
                 if item is None:
-                    item = QtGui.QTableWidgetItem()
+                    item = QtWidgets.QTableWidgetItem()
                     table.setItem(row, col, item)
                 item.setData(QtCore.Qt.CheckStateRole, None)
                 item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
@@ -539,12 +459,9 @@ class AppDialog(QtGui.QWidget):
         item = self.ui.compTableWidget.item(row, 0)
         if item is not None:
             item.setData(self.ROW_FINISHED_ROLE, self.ROW_FINISHED_THIS_SESSION)
-        self._session_finished_indices.add(row + 1)
-
-    def _on_render_queue_item_removed(self, index):
-        """Keep the remembered render queue indices in step when an item is removed."""
-        self._session_finished_indices = set(
-            i - 1 if i > index else i for i in self._session_finished_indices if i != index)
+        queue_item = self.row_item(row)
+        if queue_item is not None:
+            self._session_finished.add(self._finished_key(queue_item))
 
     def apply_finished_filter(self, *args):
         """
@@ -592,10 +509,9 @@ class AppDialog(QtGui.QWidget):
     def open_output_folder(self):
         """Open the right-clicked row's output folder in Explorer / Finder."""
         row = self.get_row_from_cursor()
-        item = self.ui.compTableWidget.item(row, 0) if row >= 0 else None
-        if item is None:
+        if row < 0:
             return
-        outputs = self.output_paths(item.data(QtCore.Qt.UserRole))
+        outputs = self.output_paths(self.row_item(row))
         folder = os.path.dirname(outputs[0]) if outputs else ""
         if not folder or not os.path.isdir(folder):
             self.warning_box("Open Output Folder", "The output folder doesn't exist yet:\n\n%s" % (folder or "No output set"))
@@ -604,9 +520,10 @@ class AppDialog(QtGui.QWidget):
 
     def requeue_finished_rows(self):
         """
-            Re-queue the right-clicked finished row (and the other selected finished rows):
-            After Effects can't render a finished item again, so each one is duplicated, and
-            the duplicate of a Done item comes back Queued with the same settings.
+            Re-queue the right-clicked finished row (and the other selected finished rows).
+            After Effects can't render a finished item again, so a rendered item is duplicated
+            (the copy comes back queued with the same settings); an item submitted to Deadline is
+            queued again as it is.
         """
         row = self.get_row_from_cursor()
         if row < 0 or not self.is_row_finished(row):
@@ -614,29 +531,21 @@ class AppDialog(QtGui.QWidget):
         rows = [r for r in self._get_selected_rows() if self.is_row_finished(r)]
         if row not in rows:
             rows = [row]
-        count = 0
-        with self.supress_dialogs():
-            for r in rows:
-                render_queue_item = self.ui.compTableWidget.item(r, 0).data(QtCore.Qt.UserRole)
-                job_id = self.row_job_id(r)
-                if job_id:
-                    # Submitted item (unqueued, not Done in After Effects): queue it again as it is
-                    try:
-                        render_queue_item.comment = deadline_monitor.clear_tag(render_queue_item.comment)
-                        render_queue_item.render = True
-                        self._pending_tags.pop(job_id, None)
-                        count += 1
-                    except Exception as e:
-                        logger.error("Could not re-queue %s: %s" % (self.ui.compTableWidget.item(r, 0).text(), e))
-                    continue
-                try:
-                    duplicate = render_queue_item.duplicate()
-                    if duplicate.status == self.adobe.RQItemStatus.UNQUEUED:
-                        duplicate.render = True
-                    count += 1
-                except Exception as e:
-                    logger.error("Could not re-queue %s: %s" % (self.ui.compTableWidget.item(r, 0).text(), e))
+        for r in rows:
+            job_id = self.row_job_id(r)
+            if job_id:
+                self._pending_tags.pop(job_id, None)
+        locators = [loc for loc in (self.row_locator(r) for r in rows) if loc]
+        try:
+            results = self.session.requeue(locators)
+        except base.HostError as e:
+            self.alert_box("Re-queue", "After Effects could not re-queue the items:\n\n%s" % e)
+            return
+        failed = [r["message"] for r in results if r["status"] != base.OK]
+        for message in failed:
+            logger.error("Could not re-queue: %s", message)
         self.create_table_entries()
+        count = len(locators) - len(set(r["id"].split(":")[1] for r in results if r["status"] != base.OK))
         self.show_hint("Re-queued %d item%s" % (count, "" if count == 1 else "s"))
 
     def show_hint(self, text, ms=10000):
@@ -655,29 +564,22 @@ class AppDialog(QtGui.QWidget):
             table as each item renders.
         """
         table = self.ui.compTableWidget
-        queued = self.adobe.RQItemStatus.QUEUED
-        rendering = self.adobe.RQItemStatus.RENDERING
         entries = []
         for row in range(table.rowCount()):
-            comp_item = table.item(row, 0)
-            render_queue_item = comp_item.data(QtCore.Qt.UserRole) if comp_item else None
-            if render_queue_item is None:
+            item = self.row_item(row)
+            if item is None:
                 continue
             if self.is_row_finished(row) and not already_rendering:
                 continue
-            status = self._safe(lambda: render_queue_item.status)
-            if status not in (queued, rendering):
+            if item["status"] not in (base.QUEUED, base.RENDERING):
                 continue
-            expected = None
-            try:
-                expected = int(round(render_queue_item.timeSpanDuration * render_queue_item.comp.frameRate))
-            except Exception:
-                pass
-            entries.append({"key": self.row_key(row), "item": render_queue_item,
-                            "outputs": self.output_paths(render_queue_item), "expected": expected})
+            comp = item["comp"]
+            entries.append({"key": self.row_key(row), "item": base.locator(item),
+                            "outputs": self.output_paths(item),
+                            "expected": int(round(item["timeSpanDuration"] / comp["frameDuration"]))})
 
-        monitor = render_monitor.LocalRenderMonitor(
-            self.adobe, entries, count_frames=not already_rendering, parent=self)
+        follower = RenderFollower(entries, count_frames=not already_rendering)
+        monitor = render_monitor.LocalRenderMonitor(self.session.host, follower, parent=self)
         monitor.item_changed.connect(self._on_render_item_changed)
         monitor.finished.connect(self._on_render_finished)
         self._render_monitor = monitor
@@ -687,8 +589,8 @@ class AppDialog(QtGui.QWidget):
         if not already_rendering:
             monitor.take_baselines()  # list existing frames before any are written
             try:
-                self.adobe.app.project.renderQueue.renderAsync()
-            except Exception as e:
+                self.session.start_render(show_window=True)
+            except base.HostError as e:
                 logger.error(traceback.format_exc())
                 monitor.stop()
                 self._render_monitor = None
@@ -714,8 +616,8 @@ class AppDialog(QtGui.QWidget):
                       render_monitor.FAILED: "failed"}[state]
             outputs = None
             monitor = self._render_monitor
-            if monitor is not None and key in monitor._by_key:
-                outputs = monitor._by_key[key]["outputs"]
+            if monitor is not None:
+                outputs = monitor.outputs(key)
             if self.is_row_finished(row):
                 title = STATUS_TITLES.get(status, status)
                 self.set_row_status(row, status, message, self._finished_tooltip(title, outputs or [], message),
@@ -726,9 +628,10 @@ class AppDialog(QtGui.QWidget):
             self.apply_finished_filter()
 
     def _on_render_finished(self, summary):
+        # Kept until the window closes: its frame counting thread stops a moment after the render
+        self._finished_render_monitor = self._render_monitor
         self._render_monitor = None
         self.toggle_buttons(True)
-        self.refresh_table_item_data()
         counts = summary.get("counts", {})
         parts = []
         for state, label in ((render_monitor.DONE, "done"), (render_monitor.FAILED, "failed"),
@@ -741,6 +644,10 @@ class AppDialog(QtGui.QWidget):
             text = "Stopped following the render: %s" % summary["error"]
         logger.info(text)
         self.show_hint(text, ms=30000)
+        try:
+            self.session.refresh()
+        except base.HostError:
+            pass
 
     ####################################################################################################
     # Deadline jobs: farm rows (deadline_monitor)
@@ -771,7 +678,7 @@ class AppDialog(QtGui.QWidget):
 
     def add_farm_row(self, item, job_id, state):
         """A read-only row for an item submitted to Deadline (state: last known, from the comment)."""
-        self.add_finished_row(item, self.adobe.RQItemStatus.UNQUEUED)
+        self.add_finished_row(item, base.UNQUEUED)
         row = self.ui.compTableWidget.rowCount() - 1
         info = self._farm_jobs.get(job_id) or {"state": state, "done": 0, "total": 0, "failed_tasks": 0,
                                                "stale": state != deadline_monitor.COMPLETED}
@@ -820,9 +727,9 @@ class AppDialog(QtGui.QWidget):
             ("\n" + output) if output else "")
         self.set_row_status(row, status, message, tooltip, title=title)
 
-    def on_job_submitted(self, row, job_id):
+    def on_job_submitted(self, key, job_id):
         """A row's job was accepted by Deadline (linked once the submission ends)."""
-        self._submitted_jobs.append((row, job_id))
+        self._submitted_jobs.append((key, job_id))
 
     def link_submitted_jobs(self):
         """
@@ -832,26 +739,31 @@ class AppDialog(QtGui.QWidget):
             closing a modified project).
         """
         submitted, self._submitted_jobs = self._submitted_jobs, []
-        for row, job_id in submitted:
-            comp_item = self.ui.compTableWidget.item(row, 0)
-            render_queue_item = comp_item.data(QtCore.Qt.UserRole) if comp_item else None
-            if render_queue_item is None:
+        links = []
+        for key, job_id in submitted:
+            row = self.row_for_key(key)
+            locator = self.row_locator(row) if row >= 0 else None
+            if locator is not None:
+                links.append((row, locator, job_id))
+        if not links:
+            return
+        try:
+            results = self.session.link_jobs([(locator, job_id) for _, locator, job_id in links])
+        except base.HostError as e:
+            logger.error("Could not link the Deadline jobs: %s", e)
+            return
+        failed = set(r["id"].split(":")[1] for r in results if r["status"] != base.OK)
+        for i, (row, locator, job_id) in enumerate(links):
+            if str(i) in failed:
+                logger.error("Could not link %s to Deadline job %s", self.ui.compTableWidget.item(row, 0).text(), job_id)
                 continue
-            try:
-                render_queue_item.comment = deadline_monitor.write_tag(
-                    render_queue_item.comment, job_id, deadline_monitor.QUEUED)
-                render_queue_item.render = False
-            except Exception as e:
-                logger.error("Could not link %s to Deadline job %s: %s" % (comp_item.text(), job_id, e))
-                continue
-            self._make_row_read_only(row, self.output_paths(render_queue_item))
+            self._make_row_read_only(row, self.output_paths(self.row_item(row)))
             self._set_farm_row(row, job_id)
             self._farm_jobs.setdefault(job_id, {"state": deadline_monitor.QUEUED, "done": 0, "total": 0,
                                                 "failed_tasks": 0})
             self.show_farm_status(row, job_id, self._farm_jobs[job_id])
-        if submitted:
-            self.apply_finished_filter()
-            self.sync_deadline_monitor()
+        self.apply_finished_filter()
+        self.sync_deadline_monitor()
 
     def deadline_job_monitor(self):
         if self._deadline_monitor is None:
@@ -904,51 +816,27 @@ class AppDialog(QtGui.QWidget):
             self._tag_timer.start(1000)
             return
         pending, self._pending_tags = self._pending_tags, {}
-        for job_id, state in pending.items():
-            for row in self.rows_for_job(job_id):
-                render_queue_item = self.ui.compTableWidget.item(row, 0).data(QtCore.Qt.UserRole)
-                try:
-                    comment = render_queue_item.comment
-                    tag = deadline_monitor.read_tag(comment)
-                    if tag and tag[0] == job_id and tag[1] != state:
-                        render_queue_item.comment = deadline_monitor.write_tag(comment, job_id, state)
-                except Exception as e:
-                    logger.debug("Could not update the Deadline tag of job %s: %s" % (job_id, e))
+        try:
+            self.session.update_job_tags(pending)
+        except base.HostError as e:
+            logger.debug("Could not update the Deadline tags: %s" % e)
 
     def copy_job_id(self):
         row = self.get_row_from_cursor()
         job_id = self.row_job_id(row) if row >= 0 else None
         if job_id:
-            QtGui.QApplication.clipboard().setText(job_id)
+            QtWidgets.QApplication.clipboard().setText(job_id)
             self.show_hint("Copied job ID %s" % job_id)
 
     def populate_presets(self, widget=None):
         """
-            Populate the render format dropdown with the available
-            render presets from the app settings.
+            The render formats (output module presets) from the settings.
 
-            :param widget: The widget to populate with the presets, if None,
+            :param widget: a combo box to fill with the preset names, if given.
         """
-        self.presets = {}
-        for preset_item in self._app.get_setting("render_presets"):
-            # Check if path is a valid path
-            resolved_path = (preset_item['name'], preset_item['path'])
-
-            # Check if the path contains a hook expression that needs to be resolved
-            if re.search(r'\{.*?\}', preset_item['path']):
-                logger.debug("Preset path must be resolved: %s" % preset_item['path'])
-                # use an internal method to resolve the path of the ae template files
-                resolved_path = self._app._TankBundle__resolve_hook_expression(preset_item['name'], preset_item['path'])
-
-                self.presets[preset_item['name']] = resolved_path[0]
-            else:
-                # When there are no tokens to resolve, just use the path as is
-                # it should be a valid file path when it's a custom preset
-                self.presets[preset_item['name']] = preset_item['path']
-                logger.debug("Preset path %s already exists" % preset_item['path'])
-
-            if widget:
-                widget.insertItems(-1, [preset_item['name']])
+        self.presets = dict(self.session.settings.render_presets())
+        if widget:
+            widget.insertItems(-1, list(self.presets.keys()))
 
     def connect_signals_and_slots(self):
         """
@@ -995,451 +883,98 @@ class AppDialog(QtGui.QWidget):
         # Propagation signals
         self.ui.compTableWidget.itemChanged.connect(self._on_table_item_changed)
 
-    def refresh_frame_range(self, frameRangeComboBox, frameRangeLineEdit, renderQueueItem):
+    def refresh_frame_range(self, frameRangeComboBox, frameRangeLineEdit, item):
         """
-            Enable the frame range line edit if the custom option is selected
-
-            Arguments:
-                frameRangeComboBox: The frame range combo box
-                frameRangeLineEdit: The frame range line edit
-                renderQueueItem: The render queue item
+            Show the frame range for the row's mode; the text can only be edited for a custom
+            range or a single frame.
         """
-        if frameRangeComboBox.currentText() == self.CUSTOM_TEXT:
-            # Clear the text
-            frameRangeLineEdit.clear()
-
-            # Remove Validation
-            frameRangeLineEdit.setValidator(None)
-
-            # Enable the frame range line edit
-            frameRangeLineEdit.setEnabled(True)
-
-            # set the text to the default frame range
-            frameRangeLineEdit.setText("%d - %d" % (self.first_frame, self.last_frame))
-
-        elif frameRangeComboBox.currentText() == self.SINGLE_FRAME_TEXT:
-
-            # Clear the text
-            frameRangeLineEdit.clear()
-
-            # Remove Validation and set the validator to only allow digits
-            frameRangeLineEdit.setValidator(None)
-            frameRangeLineEdit.setValidator(QtGui.QIntValidator())
-
-            # Enable the frame range line edit
-            frameRangeLineEdit.setEnabled(True)
-
-            # set the text to the default frame range
-            frameRangeLineEdit.setText(str(self.first_frame))
-
-        elif frameRangeComboBox.currentText() == self.WORK_AREA_TEXT:
-            # Clear the text
-            frameRangeLineEdit.clear()
-
-            # Remove Validation
-            frameRangeLineEdit.setValidator(None)
-
-            # Disable the frame range line edit
-            frameRangeLineEdit.setEnabled(False)
-
-            # set the text to the default frame range
-            startFrame = renderQueueItem.comp.workAreaStart
-            endFrame = (startFrame + renderQueueItem.comp.workAreaDuration)
-
-            # Convert to frame numbers
-            startFrameNum = int(round((startFrame / renderQueueItem.comp.frameDuration))) + renderQueueItem.comp.displayStartFrame
-            endFrameNum = int(round((endFrame / renderQueueItem.comp.frameDuration))) + renderQueueItem.comp.displayStartFrame
-            frameRangeLineEdit.setText("%d - %d" % (startFrameNum, endFrameNum))
-
-        elif frameRangeComboBox.currentText() == self.COMP_TEXT:
-            # Clear the text
-            frameRangeLineEdit.clear()
-
-            # Remove Validation
-            frameRangeLineEdit.setValidator(None)
-
-            # Disable the frame range line edit
-            frameRangeLineEdit.setEnabled(False)
-
-            endFrame = renderQueueItem.comp.duration
-            endFrameNum = int(round((endFrame / renderQueueItem.comp.frameDuration))) + renderQueueItem.comp.displayStartFrame
-
-            # set the text to the current comp frame range
-            frameRangeLineEdit.setText("%d - %d" % (renderQueueItem.comp.displayStartFrame, endFrameNum))
+        mode = self.MODES_BY_LABEL.get(frameRangeComboBox.currentText())
+        if mode is None or item is None:
+            return
+        frameRangeLineEdit.clear()
+        frameRangeLineEdit.setValidator(QtGui.QIntValidator() if mode == frame_ranges.SINGLE else None)
+        frameRangeLineEdit.setEnabled(mode in frame_ranges.EDITABLE)
+        frameRangeLineEdit.setText(frame_ranges.default_text(mode, item["comp"], self.first_frame, self.last_frame))
 
     def create_render_queue_items(self):
         """
-            Create render queue items for each of the selected comps
-            and display them in the table widget.
-
-            This method is called when the Add button is clicked
+            Add the comps selected in the Project panel to the render queue (comps that already
+            have an item that can still be changed are skipped), then list the queue.
         """
-        # Add Selected Comps to Render Queue
-        with self.supress_dialogs():
-            self.toggle_buttons(False)
-            self.adobe.app.executeCommand(self.adobe.app.findMenuCommandId("Add to Render Queue"))
+        self.toggle_buttons(False)
+        try:
+            added = self.session.add_selected_comps()
+            if added:
+                self.show_hint("Added %d comp%s" % (added, "" if added == 1 else "s"))
+        except base.HostError as e:
+            logger.error("Could not add the selected comps: %s", e)
+            self.show_hint("Could not add the selected comps: %s" % e, ms=20000)
+        finally:
             self.create_table_entries()
             self.toggle_buttons()
 
-    def find_render_queue_item_for_row(self, row):
-        """
-            Fetch a fresh render queue item for a table row.
-
-            The table only lists QUEUED / NEEDS_OUTPUT items, and rows can be removed from it,
-            so table row N is not render queue item N+1 whenever the queue holds anything else
-            (e.g. a DONE item from an earlier render). Use row+1 only when its comp matches the
-            row, otherwise take the matching renderable item with that comp name.
-
-            Returns:
-                The render queue item, or None if it can't be found.
-        """
-        tableItem = self.ui.compTableWidget.item(row, 0)
-        if tableItem is None:
-            return None
-        comp_name = tableItem.text()
-        render_queue = self.adobe.app.project.renderQueue
-        if self.is_row_finished(row):
-            return tableItem.data(QtCore.Qt.UserRole)
-        renderable = (self.adobe.RQItemStatus.QUEUED, self.adobe.RQItemStatus.NEEDS_OUTPUT,
-                      self.adobe.RQItemStatus.UNQUEUED)
-
-        if row + 1 <= render_queue.numItems:
-            candidate = render_queue.item(row + 1)
-            if candidate.comp.name == comp_name and candidate.status in renderable:
-                return candidate
-
-        # Same comp may be queued more than once: count which occurrence this row is.
-        occurrence = sum(
-            1 for r in range(row)
-            if self.ui.compTableWidget.item(r, 0) is not None and not self.is_row_finished(r)
-            and self.ui.compTableWidget.item(r, 0).text() == comp_name
-        )
-        seen = 0
-        for i in range(1, render_queue.numItems + 1):
-            candidate = render_queue.item(i)
-            if candidate.status in renderable and candidate.comp.name == comp_name:
-                if seen == occurrence:
-                    return candidate
-                seen += 1
-
-        logger.warning("No render queue item found for row %s (%s)" % (row, comp_name))
-        return None
-
-    def refresh_table_item_data(self):
-        """
-        Refresh only the UserRole data for each table row, preserving status icons/tooltips.
-        """
-        for row in range(self.ui.compTableWidget.rowCount()):
-            if self.is_row_finished(row):
-                continue
-            try:
-                # Fetch the latest render queue item for this row
-                render_queue_item = self.find_render_queue_item_for_row(row)
-                # Update the UserRole data for the first column (comp name)
-                tableItem = self.ui.compTableWidget.item(row, 0)
-                if tableItem is not None and render_queue_item is not None:
-                    tableItem.setData(QtCore.Qt.UserRole, render_queue_item)
-            except Exception as e:
-                logger.error(f"Failed to refresh UserRole data for row {row}: {e}")
-
     def apply_to_render_queue_items(self):
         """
-            Apply the changes to the render queue items
-
-            Arguments:
-                None
+            Apply the included rows' templates, frame ranges and output paths, as one undo step
+            in After Effects. Rows that can't be applied show why and are left out (Include off).
 
             Returns:
-                None
+                bool: False if nothing could be applied (no rows, or After Effects unreachable).
         """
         self.toggle_buttons(False)
-        # Get the selected comps
-        # Debugging time stamp for testing HH:MM:SS
-        self.start_time = time.time()
-        logger.debug("Start Render Queue Items Time: %s" % time.strftime("%H:%M:%S"))
-
-        logger.debug("Applying to render queue items")
+        start_time = time.time()
         try:
-            if self.active_row_count() == 0:
+            rows = self.active_rows()
+            if not rows:
                 self.alert_box("No render queue items", "Please add some render queue items to apply the changes to")
-                return
-
-            self.show_progress_bar(format_text="Applying to render queue items...")
-            count = 0
-            total_rows = self.ui.compTableWidget.rowCount()
-            for row in range(total_rows):
-                if self.is_row_finished(row):
+                return False
+            included = [r for r in rows if r["include"]]
+            for settings in included:
+                self.set_row_status(self.row_for_key(settings["key"]), "busy", "Applying", title="Applying")
+            self.show_progress_bar(format_text="Applying to %d render queue item%s..."
+                                   % (len(included), "" if len(included) == 1 else "s"))
+            self.ui.progressBar.setMaximum(0)  # busy: it's one batch in After Effects
+            QtWidgets.QApplication.processEvents()
+            try:
+                results = self.session.apply(rows)
+            except base.HostError as e:
+                logger.error(traceback.format_exc())
+                for settings in included:
+                    self.set_row_status(self.row_for_key(settings["key"]), "error", "Apply failed", str(e))
+                self.alert_box("Apply", "After Effects could not apply the settings:\n\n%s" % e)
+                return False
+            applied = 0
+            for result in results:
+                row = self.row_for_key(result.key)
+                if row < 0:
                     continue
-                tableItem = self.ui.compTableWidget.item(row, 0)
-                frameRangeComboBox = self.ui.compTableWidget.cellWidget(row, 3)
-                renderFormatDropdown = self.ui.compTableWidget.cellWidget(row, 4)
-                useCompNameCheckBox = self.ui.compTableWidget.item(row, 5)
-                includeCheckBox = self.ui.compTableWidget.item(row, 6)
-
-                compName = tableItem.text() if tableItem else f"Row {row+1}"
-                progress = int((row / total_rows) * 100)
-                self.show_progress_bar(format_text=f"Applying: {compName} ({row+1}/{total_rows})")
-                self.update_progress_bar(progress)
-
-                # Per-comp steps, shown in the row's status cell
-                comp_steps = [
-                    "Frame range check",
-                    "Template check",
-                    "Apply template",
-                    "Set time span/output location"
-                ]
-                step_idx = 0
-
-                if includeCheckBox.checkState() == QtCore.Qt.Checked:
-                    self.set_row_status(row, "busy", comp_steps[0], title="Applying")
-                    try:
-                        render_queue_item = tableItem.data(QtCore.Qt.UserRole)
-                        comp = render_queue_item.comp
-
-                        # Included again after being left out: queue it (UNQUEUED -> QUEUED)
-                        if render_queue_item.status == self.adobe.RQItemStatus.UNQUEUED:
-                            try:
-                                render_queue_item.render = True
-                            except Exception as e:
-                                logger.debug("Could not re-queue %s: %s" % (comp.name, e))
-
-                        # Defensive type check for comp
-                        if not hasattr(comp, 'name'):
-                            logger.error(f"Row {row}: comp is not a valid comp object. Type: {type(comp)}, Value: {comp}")
-                            self.set_row_status(row, "error", "Invalid comp", "Template Not Applied | Error - Invalid comp object")
-                            includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-                            continue
-
-                        compName = comp.name
-                        templateName = renderFormatDropdown.currentText()
-                        render_queue_template = self.get_render_queue_template(row)
-                        frame_range = self.get_frame_range(comp, row)
-
-                        # Step 1: Frame range check
-                        self.set_row_status(row, "busy", comp_steps[0], title="Applying")
-                        if frame_range[0] is None or frame_range[1] is None:
-                            logger.debug("Bad frame range, skipping %s" % comp.name)
-                            self.alert_box("Bad frame range", f"Please check the frame range for {comp.name}, Skipping")
-                            self.set_row_status(row, "error", "Bad frame range", "Template Not Applied | Error - Bad Frame Range")
-                            includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-                            continue
-                        step_idx += 1
-
-                        # Step 2: Template check
-                        self.set_row_status(row, "busy", comp_steps[1], title="Applying")
-
-                        if not self.check_template_exists(render_queue_item, frame_range, render_queue_template, templateName):
-
-                            self.alert_box("Error", "Something went wrong applying or locating an output template")
-
-                            logger.debug("Error applying template %s" % templateName)
-                            logger.debug(render_queue_template)
-                            self.set_row_status(row, "error", "Template not found", "Template Not Applied | Error - Template Not Found")
-                            includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-                            continue
-
-                        step_idx += 1
-
-                        # Step 3: Apply template
-                        self.set_row_status(row, "busy", comp_steps[2], title="Applying")
-                        try:
-                            try:
-                                # Refetch item and comp to make sure its note a stale reference
-                                render_queue_item = self.find_render_queue_item_for_row(row)
-                                if render_queue_item is None:
-                                    raise RuntimeError("Render queue item for '%s' not found" % compName)
-                                comp = render_queue_item.comp
-
-                            except Exception as refetch_exc:
-                                logger.error("Failed to re-fetch render_queue_item: %s" % str(refetch_exc))
-                                self.set_row_status(row, "error", "Queue item missing", "Template Not Applied | Error - Could not re-fetch render_queue_item")
-                                includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-                                continue
-
-                            outputModuleAttr = getattr(render_queue_item, "outputModule", None)
-                            if not callable(outputModuleAttr):
-                                logger.error("render_queue_item.outputModule is not callable after refresh! Type: %s, Value: %s" % (type(outputModuleAttr), outputModuleAttr))
-                                self.set_row_status(row, "error", "Output module error", "Template Not Applied | Error - outputModule not callable after refresh")
-                                includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-                                continue
-
-                            if templateName in render_queue_item.outputModule(1).templates:
-                                logger.debug("Applying template %s to comp %s" % (templateName, comp.name))
-                                render_queue_item.outputModule(1).applyTemplate(templateName)
-                            else:
-                                logger.error("Template %s not found in output module templates after refresh" % templateName)
-                                raise Exception("Template %s not found in output module templates after refresh" % templateName)
-
-                        except Exception as e:
-                            self.alert_box("Error",
-                                           "There's some kind of issue with this template\n\n" + str(templateName) + '\n' + str(
-                                               render_queue_template))
-                            logger.debug("Error applying template %s" % templateName)
-                            logger.debug("Exception: %s" % str(e))
-                            logger.debug(traceback.format_exc())
-                            self.set_row_status(row, "error", "Template error", "Template Not Applied | Error")
-                            includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-                            continue
-
-                        step_idx += 1
-
-                        # Step 4: Time span and output location
-                        self.set_row_status(row, "busy", comp_steps[3], title="Applying")
-                        timespan = render_queue_item.getSetting("Time Span")
-                        logger.debug("Time Span: %s" % timespan)
-
-                        if frameRangeComboBox.currentText() == self.COMP_TEXT:
-                            if timespan == 0:
-                                pass
-                            else:
-                                render_queue_item.setSetting("Time Span", 0)
-                                logger.debug("Setting time span to comp frame range")
-
-                        elif frameRangeComboBox.currentText() == self.WORK_AREA_TEXT:
-                            if timespan == 1:
-                                pass
-                            else:
-                                render_queue_item.setSetting("Time Span", 1)
-                                logger.debug("Setting time span to work area frame range")
-
-                        elif frameRangeComboBox.currentText() == self.CUSTOM_TEXT:
-                            render_queue_item.timeSpanStart = frame_range[0]
-                            render_queue_item.timeSpanDuration = frame_range[1] - frame_range[0]
-                            logger.debug("Setting time span to custom frame range")
-
-                        elif frameRangeComboBox.currentText() == self.SINGLE_FRAME_TEXT:
-                            render_queue_item.timeSpanStart = frame_range[0]
-                            render_queue_item.timeSpanDuration = comp.frameDuration * 1
-                            logger.debug("Setting time span to single frame")
-
-                        if useCompNameCheckBox.checkState() == QtCore.Qt.Checked:
-                            use_comp_name = True
-                        else:
-                            use_comp_name = False
-                        logger.debug("Use Comp Name: %s" % use_comp_name)
-
-                        outputLocation = self.get_shotgrid_template(render_queue_template, use_comp_name, compName)
-                        folderPath = os.path.dirname(outputLocation)
-                        if not os.path.exists(folderPath):
-                            os.makedirs(folderPath)
-
-                        logger.debug("Output location: %s" % outputLocation)
-                        logger.debug("Output folder: %s" % folderPath)
-                        logger.debug("Comp Name: %s" % comp.name)
-
-                        if frameRangeComboBox.currentText() == self.SINGLE_FRAME_TEXT:
-                            outputLocation = re.sub(r'\.\[?\#*\]?\.*', '.', outputLocation)
-
-                        with self.supress_dialogs():
-                            render_queue_item.outputModule(render_queue_item.numOutputModules).file = self.adobe.File(
-                                outputLocation)
-                            render_queue_item.outputModule(render_queue_item.numOutputModules).file = self.adobe.File(
-                                outputLocation)
-
-                        step_idx += 1
-
-                        logger.debug("Render Queue Item for: %s has been updated" % render_queue_item.comp.name)
-                        count += 1
-                        self.set_row_status(row, "ready", "Template applied", "Template Applied | Ready to Render")
-
-                    except Exception as item_exc:
-                        logger.error(f"Exception while applying to row {row}: {item_exc}")
-                        logger.error(traceback.format_exc())
-                        self.set_row_status(row, "error", "Apply failed", "Template Not Applied | Error (row exception)")
-                        includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-                        continue
-
-            self.update_progress_bar(100)
-            time.sleep(0.2)
-
-        except Exception as main_exc:
-            logger.error(f"Exception in apply_to_render_queue_items: {main_exc}")
-            logger.error(traceback.format_exc())
-
+                self._items_by_key[result.key] = self.session.item(self._items_by_key[result.key] and base.locator(self._items_by_key[result.key])) or self._items_by_key[result.key]
+                if result.ok:
+                    applied += 1
+                    self.set_row_status(row, "ready", "Template applied",
+                                        "Template Applied | Ready to Render\n%s" % (result.output or ""))
+                else:
+                    self.set_row_status(row, "error", result.message.split("\n")[0][:60],
+                                        "Template Not Applied | %s" % result.message)
+                    include = self.ui.compTableWidget.item(row, 6)
+                    if include is not None:
+                        include.setCheckState(QtCore.Qt.Unchecked)
+            logger.debug("Applied %d of %d rows in %.1fs", applied, len(included), time.time() - start_time)
+            return applied > 0
         finally:
             self.hide_progress_bar()
-            # Refresh only the UserRole data for each row, preserving status icons/tooltips
-            self.refresh_table_item_data()
             self.toggle_buttons()
 
-            logger.debug("Table item data refreshed after apply.")
-            logger.debug("Finish Time: %s" % time.strftime("%H:%M:%S"))
-            logger.debug("Total Time: %s" % (time.time() - self.start_time))
-            logger.debug("Total Render Queue Items Updated: %s" % count)
-
     ####################################################################################################
-    # After Effects scripts (AfterFX.com -ro)
+    # Worker threads
     #
-    # Anything touching self.adobe (the AE RPC bridge) or a widget must run on the GUI thread.
-    # build_manifest_job() gathers everything up front on the GUI thread; run_manifest_job()
-    # only writes files and runs AfterFX.com, so it is safe in a worker thread.
+    # Widgets and the After Effects host are only used on the GUI thread. The session's run_*
+    # methods only write files and run AfterFX.com / Deadline, so they can run in a worker thread.
     ####################################################################################################
-    JSX_DIR = afterfx.JSX_DIR
-    PROJECT_MANIFEST_JSX = "generate_manifest_for_all_comps.jsx"
-    COMP_MANIFEST_JSX = "generate_manifest_from_comps.jsx"
-
-    def get_afterfx_path(self):
-        """
-            The AfterFX.com matching the running After Effects (GUI thread, cached).
-
-            Raises:
-                afterfx.AfterFXError: If it can't be found.
-        """
-        if not self._afterfx_path:
-            self._afterfx_path = afterfx.find_afterfx(self.ae_version, self._app.get_setting("afterfx_path", ""))
-            logger.debug("Using AfterFX: %s" % self._afterfx_path)
-        return self._afterfx_path
-
-    def build_manifest_job(self, render_queue_item, render_scene_file_path, project_manifest=True, comp_manifest=False):
-        """
-            Collect what is needed to generate manifests for a render queue item. GUI thread only.
-
-            Arguments:
-                render_queue_item (RenderQueueItem): The render queue item.
-                render_scene_file_path (str): The render scene the manifests describe; they are
-                    written to its folder.
-                project_manifest (bool): Generate project_manifest.json for all comps.
-                comp_manifest (bool): Generate <comp>_manifest.json for this comp.
-
-            Returns:
-                dict: A plain-data job for run_manifest_job().
-        """
-        comp = render_queue_item.comp
-        comp_identifiers = [{
-            "name": comp.name,
-            "id": getattr(comp, "id", None),
-            "output_location": os.path.dirname(render_scene_file_path),
-        }]
-
-        scripts = []
-        if project_manifest:
-            scripts.append(os.path.join(self.JSX_DIR, self.PROJECT_MANIFEST_JSX))
-        if comp_manifest:
-            scripts.append(os.path.join(self.JSX_DIR, self.COMP_MANIFEST_JSX))
-
-        return {
-            "afterfx_path": self.get_afterfx_path(),
-            "scripts": scripts,
-            "args": {"comps": comp_identifiers},
-            "timeout": self.afterfx_timeout,
-        }
-
-    @staticmethod
-    def run_manifest_job(job, log=None):
-        """
-            Run the manifest scripts of a job from build_manifest_job(). Safe in any thread
-            when given a thread-safe log (see GuiThreadLogRelay).
-
-            Raises:
-                afterfx.AfterFXError: If a script fails, never runs or times out.
-        """
-        for script_path in job["scripts"]:
-            afterfx.run_script(job["afterfx_path"], script_path, job["args"], timeout=job["timeout"], log=log)
-
     def run_blocking_in_thread(self, func):
         """
             Run func() in a worker thread while keeping the UI responsive, and wait for it.
-            func must not touch widgets or self.adobe. Its exception, if any, is re-raised here.
+            func must not touch widgets or the host. Its exception, if any, is re-raised here.
 
             Closing the window is refused while this runs (see closeEvent), so the thread
             can't outlive the widgets.
@@ -1479,358 +1014,94 @@ class AppDialog(QtGui.QWidget):
 
     def process_queue_items_for_render(self):
         """
-            Process the render queue items for rendering locally
-            Updates the status of the render queue items in the table and creates a copy
-            of the project file for each render queue item to be rendered into the templated location.
-
-            Arguments:
-                None
+            Prepare a local render: save the project, then for each included row write the
+            manifests and a copy of the project (the render scene) next to its output. Rows left
+            out are unqueued.
 
             Returns:
-                Boolean: True if successful, False if not
+                bool: True if the render can start.
         """
-
         self.toggle_buttons(False)
 
-        project_check = self.run_project_checks()
-        if not project_check:
+        if not self.run_project_checks():
             return False
 
-        # If there are rows in the table
         if self.active_row_count() == 0:
             self.warning_box("No render queue items available",
                              "Please add some render queue items or refresh the table to Render the current items")
             return False
 
-        logger.debug("All Checks passed, proceeding with Render")
-
-        save_project = self.question_box(
-            "Save Project",
-            "Saving is required before rendering. Do you want to save the current project?",
-        )
-
-        if save_project:
-            self.adobe.app.project.save()
-            logger.info('Project saved')
-        else:
+        if not self.question_box("Save Project",
+                                 "Saving is required before rendering. Do you want to save the current project?"):
+            return False
+        try:
+            self.session.save()
+            logger.info("Project saved")
+            jobs, errors = self.session.prepare_local_render(self.active_rows())
+        except (base.HostError, SessionError) as e:
+            self.alert_box("Render", str(e))
             return False
 
-        num_items = self.ui.compTableWidget.rowCount()
-        steps_per_item = 2  # manifest + copy
-        total_steps = num_items * steps_per_item
-        current_step = 0
+        for key, message in errors.items():
+            row = self.row_for_key(key)
+            self.set_row_status(row, "error", "Render scene failed", message)
+            include = self.ui.compTableWidget.item(row, 6)
+            if include is not None:
+                include.setCheckState(QtCore.Qt.Unchecked)
 
         self.show_progress_bar(format_text="Processing render queue items...")
+        for index, job in enumerate(jobs):
+            row = self.row_for_key(job["key"])
+            self.update_progress_bar_format("Render scene and manifest for %s..." % job["comp_name"])
+            self.update_progress_bar(int(index / max(1, len(jobs)) * 100))
+            try:
+                # Files and AfterFX.com only: off the GUI thread so the UI stays live
+                self.run_blocking_in_thread(lambda job=job: self.session.run_local_job(job, log=self.thread_log))
+            except Exception as e:
+                self.set_row_status(row, "error", "Render scene failed", str(e))
+                include = self.ui.compTableWidget.item(row, 6)
+                if include is not None:
+                    include.setCheckState(QtCore.Qt.Unchecked)
+                try:
+                    self.session.set_included([job["item"]], False)
+                except base.HostError:
+                    pass
+                continue
+            self.set_row_status(row, "rendering", "Render scene saved",
+                                "Local Render | Ready to Render - Render Scene Created\n%s" % job["render_scene_path"])
 
-        count = 0
-
-        for row in range(num_items):
+        self.update_progress_bar(100)
+        self.hide_progress_bar()
+        # Rows left out are unqueued now: show it
+        for row in range(self.ui.compTableWidget.rowCount()):
             if self.is_row_finished(row):
                 continue
-            tableItem = self.ui.compTableWidget.item(row, 0)
-            renderFormatDropdown = self.ui.compTableWidget.cellWidget(row, 4)
-            useCompNameCheckBox = self.ui.compTableWidget.item(row, 5)
-            includeCheckBox = self.ui.compTableWidget.item(row, 6)
-
-            render_queue_item = tableItem.data(QtCore.Qt.UserRole)
-            comp = render_queue_item.comp
-            compName = comp.name
-
-            if includeCheckBox.checkState() == QtCore.Qt.Checked and render_queue_item.status != self.adobe.RQItemStatus.NEEDS_OUTPUT:
-                render_queue_template = self.get_render_queue_template(row)
-                frame_range = self.get_frame_range(comp, row)
-                use_comp_name = useCompNameCheckBox.checkState() == QtCore.Qt.Checked
-
-                logger.debug("Use Comp Name: %s" % use_comp_name)
-
-                # Grab the output folder from templates
-                render_scene_file_path = self.get_shotgrid_template(render_queue_template,
-                                                                    use_comp_name,
-                                                                    compName,
-                                                                    True)
-
-                # Create the output folder if it doesn't already exist
-                render_scene_file_directory = os.path.dirname(render_scene_file_path)
-                if not os.path.exists(render_scene_file_directory):
-                    os.makedirs(render_scene_file_directory)
-
-                # Debugging
-                logger.debug("Render Scene File: %s" % render_scene_file_path)
-                logger.debug("Render Scene File Directory: %s" % render_scene_file_directory)
-                logger.debug("Comp Name: %s" % comp.name)
-
-                # Manifest generation step
-                current_step += 1
-
-                self.update_progress_bar(int(current_step / total_steps * 100))
-
-                try:
-                    logger.debug("Generating project manifest file...")
-
-                    self.update_progress_bar_format(f"Generating project manifest for {compName}...")
-                    # Gather on the GUI thread, then run AfterFX.com off it so the UI stays live.
-                    manifest_job = self.build_manifest_job(render_queue_item, render_scene_file_path)
-                    self.run_blocking_in_thread(
-                        lambda job=manifest_job: self.run_manifest_job(job, log=self.thread_log))
-                    logger.debug("Project manifest file generated for render queue item: %s" % compName)
-
-                except Exception as e:
-                    logger.error("Failed to generate manifest file: %s" % e)
-                    error = traceback.format_exc()
-                    logger.error("%s" % error)
-                    self.deadline_error_message += "Failed to generate manifest file: %s\n" % compName
-
-                    # Update the status icon
-                    self.set_row_status(row, "error", "Manifest failed", "Error - Failed to generate manifest file")
-                    includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-
-                    continue
-
-                self.update_progress_bar(int(current_step / total_steps * 100))
-
-                # Project file copy step
-                current_step += 1
-                self.update_progress_bar_format(f"Copying project file for {compName}...")
-                self.update_progress_bar(int(current_step / total_steps * 100))
-                try:
-                    logger.debug("Copying project file to render scene location: %s" % render_scene_file_path)
-                    shutil.copy(self.adobe.app.project.file.fsName, render_scene_file_path)
-                    logger.info('Copy created: %s' % render_scene_file_path)
-
-                except Exception as e:
-                    logger.error("Failed to create render scene backup: %s" % e)
-                    error = traceback.format_exc()
-                    logger.error("%s" % error)
-
-                    self.alert_box("Error", "Failed to create render scene backup:\n\n%s" % e)
-
-                    # Update the status icon
-                    self.set_row_status(row, "error", "Render scene copy failed", "Local Render | Error - Failed to create render scene backup")
-                    includeCheckBox.setCheckState(QtCore.Qt.Unchecked)
-                    continue
-
-                self.update_progress_bar(int(current_step / total_steps * 100))
-
-                # Log
-                logger.debug("Render Queue Item for: %s has been processed" % render_queue_item.comp.name)
-                count += 1
-
-                # Update the status icon
-                self.set_row_status(row, "rendering", "Render scene saved", "Local Render | Ready to Render - Render Scene Created")
-
-            else:
-                # Change the render queue item status to UNQUEUED if unchecked
-                render_queue_item.render = False # Set to unqueued
-                logger.debug("Render Queue Item for: %s has been set to UNQUEUED" % render_queue_item.comp.name)
-
-                # Update the status icon
-                if render_queue_item.status == self.adobe.RQItemStatus.NEEDS_OUTPUT:
-                    self.set_row_status(row, "needs_output", "Apply a template",
-                                        "NEEDS OUTPUT - Template Not Applied | Needs Output")
-                else:
-                    self.set_row_status(row, "warning", "Not included",
-                                        "UNQUEUED - Not Included in Render Queue")
-
-        # Show progress at 100%
-        self.update_progress_bar(100)
-        self.update_progress_bar_format("Finished processing render queue items")
-        time.sleep(0.2)
-        self.hide_progress_bar()
-
+            item = self.session.item(self.row_locator(row)) if self.row_locator(row) else None
+            if item is not None:
+                self._items_by_key[self.row_key(row)] = item
+                if item["status"] == base.UNQUEUED:
+                    self.set_row_status(row, "warning", "Not included", "UNQUEUED - Not Included in Render Queue")
         self.toggle_buttons()
-        logger.debug("Total Render Queue Items Processed: %s" % count)
-
-        return True
+        return bool(jobs)
 
     def clear_render_queue_items(self):
         """
-            Clear all render queue items from the After Effects render queue that have been completed
-            This is to help clean up the render
-
+            Remove rendered and stopped items, and items whose Deadline job completed, from the
+            After Effects render queue (failed farm jobs stay).
         """
-        logger.debug("Clearing completed render queue items")
-
-        renderQueue = self.adobe.app.project.renderQueue
-
-        with self.supress_dialogs():
-            count = 0
-
-            for i in range(renderQueue.numItems, 0, -1):
-                item = renderQueue.item(i)
-                item_status = item.status
-                remove = item_status in (self.adobe.RQItemStatus.DONE, self.adobe.RQItemStatus.USER_STOPPED)
-                if not remove and item_status == self.adobe.RQItemStatus.UNQUEUED:
-                    # Submitted to Deadline and the job has completed
-                    tag = deadline_monitor.read_tag(self._safe(lambda: item.comment, ""))
-                    if tag:
-                        state = self._farm_jobs.get(tag[0], {}).get("state", tag[1])
-                        remove = state == deadline_monitor.COMPLETED
-                if remove:
-                    logger.debug("Removing render queue item: %s" % item.comp.name)
-                    item.remove()
-                    count += 1
-
-        logger.debug("Clear Render Queue Items Processed: %s" % count)
-        self._session_finished_indices.clear()  # indices have shifted
-
-        # Refresh Table
-        self.create_table_entries()
-
-        self.message_box("Clear Render Queue Items", "Cleared %s completed render queue items from the render queue." % count)
-
-    def get_frame_range(self, comp, row):
-        """
-            Get the frame range to render
-
-            Arguments:
-                comp: The comp to get the frame range for
-                row: The row in the table
-
-            Returns:
-                tuple: (startFrame, endFrame)
-        """
-        startFrame = None
-        endFrame = None
-
-        # Debug Info Report for Comp
+        job_states = dict((job_id, info.get("state")) for job_id, info in self._farm_jobs.items())
         try:
-            logger.debug("*" * 50)
-            logger.debug(" Debug Info Report for Comp")
-            logger.debug("*" * 50)
-            logger.debug("Comp Name: %s" % comp.name)
-            logger.debug("Comp Frame Rate: %s" % comp.frameRate)
-            logger.debug("Comp Frame Duration: %s" % comp.frameDuration)
-            logger.debug("Comp Display Start Frame: %s" % comp.displayStartFrame)
-            logger.debug("Comp Display Start Time: %s" % comp.displayStartTime)
-            logger.debug("Comp Duration: %s" % comp.duration)
-            logger.debug("Comp Work Area Start: %s" % comp.workAreaStart)
-            logger.debug("Comp Work Area Duration: %s" % comp.workAreaDuration)
-            logger.debug("*" * 50)
-        except Exception as e:
-            logger.debug("Failed to get debug info for comp: %s" % e)
-
-        # Use comp frame range (This is purely for debugging purposes)
-        if self.ui.compTableWidget.cellWidget(row, 3).currentText() == self.COMP_TEXT:
-            logger.debug("Using comp frame range")
-            # Get the start and end frame
-            startFrame = 0
-            endFrame = comp.duration
-
-            ############################
-            # Debugging info
-            ############################
-            logger.debug("Start Time: %s" % startFrame)
-            logger.debug("End Time: %s" % endFrame)
-
-            # Convert to frame numbers
-            # Check if the comp work area has a start frame of 0
-            logger.debug("Checking if start time is 0")
-            if int(startFrame) == 0:
-                startFrameNum = comp.displayStartFrame
-
-            else:
-                startFrameNum = int(round((startFrame / comp.frameDuration))) + comp.displayStartFrame
-
-            # Start frame
-            logger.debug("Start Frame: %s" % startFrameNum)
-
-            # End frame
-            endFrameNum = int(round((endFrame / comp.frameDuration))) + comp.displayStartFrame
-            logger.debug("End Frame: %s" % endFrameNum)
-
-            #endFrame = int(comp.frameRate * comp.workAreaDuration)
-            #endFrame = int(comp.frameRate * comp.duration + 0.0001)
-
-        # Use work area frame range (This is purely for debugging purposes)
-        elif self.ui.compTableWidget.cellWidget(row, 3).currentText() == self.WORK_AREA_TEXT:
-            logger.debug("Using work area frame range")
-            startFrame = comp.workAreaStart
-            endFrame = (startFrame + comp.workAreaDuration)
-
-            ############################
-            # Debugging info
-            ############################
-            logger.debug("Start Time: %s" % startFrame)
-            logger.debug("End Time: %s" % endFrame)
-
-            # Convert to frame numbers
-            startFrameNum = int(round((startFrame / comp.frameDuration))) + comp.displayStartFrame
-            endFrameNum = int(round((endFrame / comp.frameDuration))) + comp.displayStartFrame
-
-            # Start frame
-            logger.debug("Start Frame: %s" % startFrameNum)
-
-            # End frame
-            logger.debug("End Frame: %s" % endFrameNum)
-
-        # Use custom frame range
-        elif self.ui.compTableWidget.cellWidget(row, 3).currentText() == self.CUSTOM_TEXT:
-
-            rawText = self.ui.compTableWidget.cellWidget(row, 2).text()
-            # Assumed pattern is {Digits}{NonDigitSeperator}{Digits} - e.g. 1001-1002
-            match = re.match(r'(\d+)(\D+)(\d+)', rawText)
-            logger.debug("Using custom frame range: %s" % rawText)
-            if match:
-                startFrame = match.group(1)
-                endFrame = match.group(3)
-
-                # Change frame number to Time and calculate the start and end time durations according to the start time
-                logger.debug("Start Frame: %s" % startFrame)
-                startFrame = (comp.frameDuration * int(startFrame)) - comp.displayStartTime
-                logger.debug("Start Time: %s" % startFrame)
-
-                logger.debug("End Frame: %s" % endFrame)
-                endFrame = (comp.frameDuration * int(endFrame)) - comp.displayStartTime + 0.0001 # Add a small amount to ensure the last frame is included to avoid rounding errors
-                logger.debug("End Time: %s" % endFrame)
-
-        # Use single frame
-        elif self.ui.compTableWidget.cellWidget(row, 3).currentText() == self.SINGLE_FRAME_TEXT:
-
-            logger.debug("Using single frame range")
-            rawText = self.ui.compTableWidget.cellWidget(row, 2).text()
-            logger.debug("Single Frame: %s" % rawText)
-
-            # Assumed pattern is {Digits} - e.g. 1001
-            match = re.match(r'(\d+)', rawText)
-            if match:
-                startFrame = int(match.group(1))
-
-                # Convert to frame number
-                startFrame = (comp.frameDuration * int(startFrame)) - comp.displayStartTime
-                endFrame = startFrame
-
-                # Debugging info
-                logger.debug("Start Frame: %s" % startFrame)
-                logger.debug("End Frame: %s" % endFrame)
-
-        return [startFrame, endFrame]
-
-    def get_render_queue_template(self, row):
-        """
-            Get the render queue template to use for the render queue item
-
-            Arguments:
-                row: The row in the table
-
-            Returns:
-                The render queue template to use for the render queue item
-        """
-        render_queue_template = None
-
-        userSelection = self.ui.compTableWidget.cellWidget(row, 4).currentText()
-        if userSelection in self.presets:
-            render_queue_template = self.presets[userSelection]
-
-        return render_queue_template
+            count = self.session.clear_finished(job_states)
+        except base.HostError as e:
+            self.alert_box("Clear Finished", "After Effects could not clear the items:\n\n%s" % e)
+            return
+        self._session_finished.clear()
+        self.create_table_entries()
+        self.message_box("Clear Render Queue Items", "Cleared %s completed render queue items from the render queue." % count)
 
     def render_current_queue_items(self):
         """
-            Process and render the current render queue items
-
-            Arguments:
-                None
-
-            returns: None
+            Apply, prepare the render scenes, then render the queue locally and follow it.
         """
         if self.active_row_count() == 0:
             self.warning_box("Render", "There is nothing in the table to render.")
@@ -1850,41 +1121,23 @@ class AppDialog(QtGui.QWidget):
             self.toggle_buttons()
             return
 
-        # Bring Render Queue to front
-        self.adobe.app.project.renderQueue.showWindow(True)
-
-        # Render the current render queue items, and follow the render in the table
         logger.debug("Starting render of current render queue items")
         self.start_render_monitor()
 
     def run_project_checks(self):
         """
-            Runs basic project checks
+            A saved project with something in the render queue. Shows a warning otherwise.
 
-            Arguments:
-                None
-
-            Returns: True if the project checks pass, False otherwise
+            Returns: True if the checks pass.
         """
-        logger.debug("Running project checks")
-
-        # If there is an active project
-        if not self.adobe.app.project:
-            self.warning_box("No project open", "Please open a project before rendering")
+        try:
+            self.session.check_project()
+        except SessionError as e:
+            self.warning_box("Render queue", str(e))
             return False
-
-        # If the project is not saved
-        if not self.adobe.app.project.file:
-            self.warning_box("Project not saved", "Please save the project before rendering")
+        except base.HostError as e:
+            self.alert_box("Render queue", "Can't read the After Effects project:\n\n%s" % e)
             return False
-
-        # If there are no render queue items
-        if self.adobe.app.project.renderQueue.numItems == 0:
-            self.warning_box("No render queue items", "Please add some render queue items to render")
-            return False
-
-        logger.debug("Project Checks passed, proceeding")
-
         return True
 
     ####################################################################################################
@@ -1917,7 +1170,7 @@ class AppDialog(QtGui.QWidget):
     def apply_theme(self):
         """
             Apply the ts_qt_utils dark theme (plus app overrides) to this window. Without
-            ts_qt_utils the Toolkit look is kept.
+            ts_qt_utils the default Qt look is kept.
         """
         self._qss = build_stylesheet()
         if self._qss:
@@ -1926,44 +1179,19 @@ class AppDialog(QtGui.QWidget):
             self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
             self.setStyleSheet(self._qss)
 
-    def setStyleSheet(self, style_sheet):
-        """
-            Keep the theme when something else sets this widget's stylesheet.
-
-            Toolkit creates the widget, then applies the app's style.qss with
-            widget.setStyleSheet() (tk-core engine._apply_external_stylesheet, also on reload),
-            which would replace the theme set in __init__. The theme goes first and the given
-            sheet after it, so rules in style.qss still override the theme.
-        """
-        theme = getattr(self, "_qss", "")
-        style_sheet = style_sheet or ""
-        if theme and theme not in style_sheet:
-            style_sheet = theme + "\n\n/* ---- app style.qss ---- */\n" + style_sheet
-        super(AppDialog, self).setStyleSheet(style_sheet)
-
     def style_popup(self, widget):
         """
-            Give a dialog the same stylesheet. Needed for dialogs parented to the Toolkit window,
-            which don't inherit this widget's stylesheet.
+            Give a dialog the same stylesheet (a top-level dialog doesn't inherit this widget's).
         """
         if self._qss:
             widget.setStyleSheet(self._qss)
 
     def get_scene_description(self):
         """
-            "<project file>  ·  <context>  ·  After Effects <version>" for the header.
+            "<project file>  ·  <project>  ·  After Effects <version>" for the header.
         """
-        parts = []
-        try:
-            project_file = self.adobe.app.project.file
-            parts.append(project_file.name if project_file else "Unsaved project")
-        except Exception:
-            pass
-        try:
-            parts.append(str(self._app.context))
-        except Exception:
-            pass
-        parts.append("After Effects %s" % str(self.ae_version).split("x")[0])
+        parts = [self.get_scene_name() or "Unsaved project", self.project_name,
+                 "After Effects %s" % str(self.ae_version).split("x")[0]]
         return "  ·  ".join(part for part in parts if part)
 
     def set_row_status(self, row, status, message="", tooltip="", title=None):
@@ -2120,7 +1348,7 @@ class AppDialog(QtGui.QWidget):
 
     def restore_ui_state(self):
         """
-            Restore column widths now, and the window geometry once the Toolkit window exists.
+            Restore column widths now, and the window geometry once the window exists.
         """
         try:
             settings = QtCore.QSettings(*self.UI_SETTINGS)
@@ -2131,7 +1359,7 @@ class AppDialog(QtGui.QWidget):
                 self.ui.compTableWidget.horizontalHeader().restoreState(header_state)
             geometry = settings.value("window_geometry")
             if geometry:
-                # The Toolkit dialog wraps this widget after __init__, so wait for it
+                # The launcher may wrap this widget in a window after __init__, so wait for it
                 QtCore.QTimer.singleShot(0, lambda: self.window().restoreGeometry(geometry))
         except Exception as e:
             logger.debug("Could not restore UI state: %s" % e)
@@ -2139,43 +1367,33 @@ class AppDialog(QtGui.QWidget):
     ####################################################################################################
     # Dialog parenting
     #
-    # Every dialog/message box this app creates is parented to the Toolkit window that
-    # engine.show_dialog() built around this widget (or, before that window exists, to the
-    # engine's dialog parent, the proxy window tk-aftereffects attaches to After Effects).
-    # Never to None and never to a hidden, not-yet-parented widget: an ownerless top-level
-    # window is what lets Qt / the Python process lose track of who owns a dialog, which can
-    # take the Toolkit panel down with it. Widgets are also only ever created on the GUI thread.
+    # Every dialog/message box this window creates is parented to the window. Never to None: an
+    # ownerless top-level window is what lets Qt / the Python process lose track of who owns a
+    # dialog. Widgets are also only ever created on the GUI thread.
     ####################################################################################################
     def dialog_parent(self):
         """
-            The widget to parent dialogs to.
+            The widget to parent dialogs to: the window this widget is in. Never None: an ownerless
+            top-level window can lose track of who owns a dialog.
         """
         window = self.window()
-        if window is not None and window is not self:
-            return window
-        try:
-            engine_parent = self._app.engine._get_dialog_parent()
-            if engine_parent is not None:
-                return engine_parent
-        except Exception as e:
-            logger.debug("Engine dialog parent not available: %s" % e)
-        return self
+        return window if window is not None else self
 
     @staticmethod
     def _on_gui_thread():
         app = QtCore.QCoreApplication.instance()
         return app is not None and QtCore.QThread.currentThread() == app.thread()
 
-    def _exec_message_box(self, icon, title, text, buttons=QtGui.QMessageBox.Ok, default_button=QtGui.QMessageBox.Ok):
+    def _exec_message_box(self, icon, title, text, buttons=QtWidgets.QMessageBox.Ok, default_button=QtWidgets.QMessageBox.Ok):
         """
             Show a parented, modal message box and return the clicked button.
             Off the GUI thread it only logs (creating widgets there crashes Qt).
         """
         if not self._on_gui_thread():
             logger.error("Message box requested off the GUI thread, not shown: %s - %s" % (title, text))
-            return QtGui.QMessageBox.NoButton
+            return QtWidgets.QMessageBox.NoButton
 
-        box = QtGui.QMessageBox(icon, title, str(text), buttons, self.dialog_parent())
+        box = QtWidgets.QMessageBox(icon, title, str(text), buttons, self.dialog_parent())
         self.style_popup(box)
         box.setDefaultButton(default_button)
         box.setWindowModality(QtCore.Qt.WindowModal)
@@ -2195,7 +1413,7 @@ class AppDialog(QtGui.QWidget):
             Returns: None
         """
         logger.debug("Displaying Alert Box: %s" % text)
-        self._exec_message_box(QtGui.QMessageBox.Critical, title, text)
+        self._exec_message_box(QtWidgets.QMessageBox.Critical, title, text)
 
     def warning_box(self, title, text):
         """
@@ -2208,7 +1426,7 @@ class AppDialog(QtGui.QWidget):
             Returns: None
         """
         logger.debug("Displaying Warning Box: %s" % text)
-        self._exec_message_box(QtGui.QMessageBox.Warning, title, text)
+        self._exec_message_box(QtWidgets.QMessageBox.Warning, title, text)
 
     def message_box(self, title, text):
         """
@@ -2221,7 +1439,7 @@ class AppDialog(QtGui.QWidget):
             Returns: None
         """
         logger.debug("Displaying Message Box: %s" % text)
-        self._exec_message_box(QtGui.QMessageBox.Information, title, text)
+        self._exec_message_box(QtWidgets.QMessageBox.Information, title, text)
 
     def question_box(self, title, text):
         """
@@ -2231,10 +1449,10 @@ class AppDialog(QtGui.QWidget):
                 bool: True if the user clicked Yes.
         """
         result = self._exec_message_box(
-            QtGui.QMessageBox.Question, title, text,
-            QtGui.QMessageBox.Yes | QtGui.QMessageBox.No, QtGui.QMessageBox.Yes,
+            QtWidgets.QMessageBox.Question, title, text,
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes,
         )
-        return result == QtGui.QMessageBox.Yes
+        return result == QtWidgets.QMessageBox.Yes
 
     def is_busy(self):
         """
@@ -2256,7 +1474,7 @@ class AppDialog(QtGui.QWidget):
         """
             Refuse to close while a worker thread is running: destroying a running QThread,
             or the widgets its signals update, aborts the whole Python/Qt process.
-            The Toolkit dialog wrapper honours an ignored close event.
+            The window honours an ignored close event.
         """
         # Loading the Deadline lists only takes a moment: wait for it rather than refuse.
         fetch_thread = getattr(self, "_deadline_fetch_thread", None)
@@ -2276,162 +1494,13 @@ class AppDialog(QtGui.QWidget):
             self._deadline_monitor.stop()
             self._deadline_monitor = None
         # A local render carries on in After Effects; just stop following it
-        if self._render_monitor is not None:
-            self._render_monitor.stop()
-            self._render_monitor = None
+        for name in ("_render_monitor", "_finished_render_monitor"):
+            monitor = getattr(self, name, None)
+            if monitor is not None:
+                monitor.stop()
+                setattr(self, name, None)
         self.save_ui_state()
         super(AppDialog, self).closeEvent(event)
-
-    def get_shotgrid_template(self, render_queue_template, use_comp_name=False, comp_name=None, render_scene=False):
-        """
-            Get the output location from the render queue template
-
-            Arguments:
-                render_queue_template: The render queue template to use
-                use_comp_name: Whether to use the comp name in the output location
-                comp_name: The name of the comp to use in the output location
-                render_scene: Whether to get the render scene file path instead of the output location
-
-            Returns:
-                The output location for the render queue item or render scene file path
-        """
-        template_file_name = os.path.basename(render_queue_template)
-        logger.debug("Using template file name: %s" % template_file_name)
-        # Check if the template is a movie format or treat it as a sequence
-        # Decide which template to use based on the use_comp_name and render_scene flags
-        # This is easier to read and maintain than nested if statements
-        if any(template_file_name.startswith(fmt) for fmt in self.render_preset_movie_formats):
-            template_map = {
-                (True, True): "comp_render_scene_template",
-                (True, False): "mov_render_comp_template",
-                (False, True): "render_scene_template",
-                (False, False): "mov_render_template",
-            }
-        else:
-            template_map = {
-                (True, True): "comp_render_scene_template",
-                (True, False): "seq_render_comp_template",
-                (False, True): "render_scene_template",
-                (False, False): "seq_render_template",
-            }
-
-        templateName = self._app.get_setting(template_map[(use_comp_name, render_scene)])
-        logger.debug("Using template: %s for use_comp_name: %s and render_scene: %s" % (templateName, use_comp_name, render_scene))
-
-        template = self._app.engine.get_template_by_name(templateName)
-
-        # Apply context as base fields
-        fields = self._app.context.as_template_fields(template)
-
-        # Grab fields from filename
-        fileName = self.adobe.app.project.file.name
-
-        # EntityName _ Name _v VersionNumber FileExtension
-        match = re.match(r'(.*)(_)(.*)(_v)(\d\d\d)(.*)', fileName)
-        if not match:
-            raise Exception("Couldn't retrieve info from filename, try saving your scene?")
-
-        fields['name'] = match.group(3)
-        fields['version'] = int(match.group(5))
-        fields['ext'] = template_file_name.split("_")[0]
-        fields['ae_comp_name'] = comp_name
-
-        # Add in a %04d number if it's a sequence then strip it out to be [####] for AE
-        if 'SEQ' in template.keys:
-            fields['SEQ'] = 9999
-            outputPath = template.apply_fields(fields)
-            outputPath = outputPath.replace('.9999.', '.[####].')
-
-        else:
-            outputPath = template.apply_fields(fields)
-
-        return outputPath
-
-    def check_template_exists(self, render_queue_item, frame_range, render_queue_template, templateName):
-        """
-            Check that the template exists, if not create it
-
-            Arguments:
-                render_queue_item: The render queue item to check the template for
-                frame_range: The frame range to use for creating the template if it doesn't exist
-                render_queue_template: The template to use for the render queue item
-                templateName: The name of the template to check for
-
-            Returns: True if the template exists or was created, False otherwise
-        """
-
-        # If the output module template already exists, just apply it, otherwise import the preset project, save the new template, clean up, and then apply it
-        if templateName in render_queue_item.outputModule(1).templates:
-            logger.debug("Template %s already exists" % templateName)
-            return True
-
-        # Import the preset project
-        logger.debug("Template %s does not exist, importing preset project to create template" % templateName)
-        importedProject = self.import_preset_project(render_queue_template)
-
-        if not importedProject:
-            logger.debug("Failed to import preset project for template: %s" % templateName)
-            return False
-
-        logger.debug("Preset project imported for template: %s" % templateName)
-
-        # Get preset render queue item
-        presetRenderQueueItem = self.find_render_queue_item_by_comp_name('PRESET')
-        if presetRenderQueueItem is None:
-            logger.debug("No preset render queue item found in imported project")
-            return False
-
-        presetRenderQueueItem.outputModule(1).saveAsTemplate(templateName)
-        logger.debug("Template %s has been created" % templateName)
-
-        importedProject.remove()
-        logger.debug("Removed imported project after creating template: %s" % templateName)
-
-        return True
-
-    def find_render_queue_item_by_comp_name(self, comp_name):
-        """
-            Find a render queue item by the comp name
-
-            Arguments:
-                comp_name: The name of the comp to find
-
-            Returns: The render queue item
-        """
-        renderQueueItems = self.adobe.app.project.renderQueue.items
-        for i in range(1, self.adobe.app.project.renderQueue.numItems+1):
-            if renderQueueItems[i].comp.name == comp_name:
-                return renderQueueItems[i]
-
-        return None
-
-    def import_preset_project(self, render_queue_template):
-        """
-            Import the preset project
-
-            Arguments:
-                render_queue_template: The template to use for the render queue item
-
-            Returns: The imported project
-        """
-        importProjectFolder = None
-
-        for i in range(1, self.adobe.app.project.numItems+1):
-            projectItem = self.adobe.app.project.item(i)
-
-            if projectItem['instanceof'] == 'FolderItem':
-                if projectItem.name == render_queue_template.name:
-                    importProjectFolder = projectItem
-                    break
-
-        if importProjectFolder is None:
-            fileObject = self.adobe.File(render_queue_template)
-            importOptions = self.adobe.ImportOptions()
-            importOptions.file = fileObject
-
-            importProjectFolder = self.adobe.app.project.importFile(importOptions)
-
-        return importProjectFolder
 
     def toggle_buttons(self, state=True):
         """
@@ -2519,7 +1588,7 @@ class AppDialog(QtGui.QWidget):
         try:
             table.clearSelection()
             for row in valid_rows:
-                row_range = QtGui.QTableWidgetSelectionRange(row, 0, row, last_col)
+                row_range = QtWidgets.QTableWidgetSelectionRange(row, 0, row, last_col)
                 table.setRangeSelected(row_range, True)
         finally:
             table.blockSignals(was_blocked)
@@ -2684,7 +1753,7 @@ class AppDialog(QtGui.QWidget):
         """
         if obj is self.ui.compTableWidget.viewport() and event.type() == QtCore.QEvent.Resize:
             self.ui.emptyStateLabel.resize(obj.size())
-        if isinstance(obj, QtGui.QComboBox):
+        if isinstance(obj, QtWidgets.QComboBox):
             if event.type() == QtCore.QEvent.MouseButtonPress:
                 # Snapshot selection before the combo interaction can change row selection.
                 self._snapshot_selection_for_combo()
@@ -2718,68 +1787,43 @@ class AppDialog(QtGui.QWidget):
 
     def jump_to_comp(self):
         """
-            Jump to the comp in the project
+            Open the right-clicked row's comp in the viewer.
         """
         row = self.get_row_from_cursor()
-        item = self.ui.compTableWidget.item(row, 0) # Get the item in the first column of the row
-
-        if item:
-            render_queue_item = item.data(QtCore.Qt.UserRole)
-
-            # Jump to the comp
-            logger.debug("Jumping to comp: %s" % render_queue_item.comp.name)
-            render_queue_item.comp.openInViewer()
+        item = self.row_item(row) if row >= 0 else None
+        if item is None:
+            return
+        try:
+            self.session.open_comp(item["compId"])
+        except base.HostError as e:
+            self.show_hint("Could not open the comp: %s" % e)
 
     def remove_comp(self):
         """
             Remove the right-clicked comp from the render queue and the table
-
         """
         row = self.get_row_from_cursor()
         if row == -1:
-            logger.debug("Row is invalid")
             return
-
-        item = self.ui.compTableWidget.item(row, 0)  # Get the item in the first column of the row
-
-        if item:
-            render_queue_item = self.find_render_queue_item_for_row(row)
-
-            # Remove the comp
-            if render_queue_item is not None:
-                logger.debug("Removing comp: %s" % render_queue_item.comp.name)
-                render_queue_item.remove()
-                self._on_render_queue_item_removed(row + 1)
-            self.ui.compTableWidget.removeRow(row)
-            self.update_empty_state()
-            self.refresh_summary()
+        self._remove_rows([row])
 
     def remove_selected_comps(self):
         """
             Remove the selected comps from the render queue
         """
-        # Get the selected rows
-        selected_rows = self.ui.compTableWidget.selectionModel().selectedRows()
-
-        # Check if any rows are selected
-        if not selected_rows:
+        rows = [row for row in self._get_selected_rows() if not self.ui.compTableWidget.isRowHidden(row)]
+        if not rows:
             self.alert_box("No comps selected", "Please select some comps to remove")
             return
+        self._remove_rows(rows)
 
-        logger.debug("Removing selected comps: %s" % selected_rows)
-        # Remove from the bottom up so the remaining row numbers don't shift
-        for row in sorted((index.row() for index in selected_rows), reverse=True):
-            if self.ui.compTableWidget.isRowHidden(row):
-                continue  # selected with Ctrl+A while hidden: leave it
-            render_queue_item = self.find_render_queue_item_for_row(row)
-            if render_queue_item is not None:
-                render_queue_item.remove()
-                self._on_render_queue_item_removed(row + 1)
-            self.ui.compTableWidget.removeRow(row)
-
-        logger.debug("Comps removed")
-        self.update_empty_state()
-        self.refresh_summary()
+    def _remove_rows(self, rows):
+        locators = [loc for loc in (self.row_locator(row) for row in rows) if loc]
+        try:
+            self.session.remove(locators)
+        except base.HostError as e:
+            self.alert_box("Remove", "After Effects could not remove the items:\n\n%s" % e)
+        self.create_table_entries()
 
     def match_selected_to_current_row(self):
         """
@@ -2843,24 +1887,6 @@ class AppDialog(QtGui.QWidget):
     ####################################################################################################
     # Context Manager
     ####################################################################################################
-    @contextmanager
-    def supress_dialogs(self):
-        """
-            Suppress dialogs
-
-            Usage:
-                with self.supress_dialogs():
-                    # Code that may trigger dialogs
-        """
-
-        try:
-            logger.debug("Suppressing dialogs")
-            self.adobe.app.beginSuppressDialogs()
-            yield
-        finally:
-            logger.debug("Ending dialog suppression")
-            self.adobe.app.endSuppressDialogs(False)
-
     #####################################################################################################
     # Progress Bar
     #####################################################################################################
@@ -3246,228 +2272,25 @@ class AppDialog(QtGui.QWidget):
     ####################################
     # Deadline Submission
     ####################################
-    @staticmethod
-    def build_deadline_output_attrs(output_paths):
-        """
-            Build the OutputDirectoryN / OutputFilenameN job info entries Deadline uses to
-            show (and let you browse to) a job's output.
-
-            Arguments:
-                output_paths (iterable of str): Full native output paths, one per output module.
-                    AE frame tokens such as [####] are converted to Deadline's ####.
-
-            Returns:
-                dict: e.g. {"OutputDirectory0": "X:/renders/v001", "OutputFilename0": "comp.####.exr"}
-        """
-        attrs = {}
-        index = 0
-        for path in output_paths:
-            if not path:
-                continue
-            path = str(path).replace('[#', '#').replace('#]', '#')
-            path_module = ntpath if ("\\" in path or re.match(r"^[a-zA-Z]:", path)) else posixpath
-            directory, file_name = path_module.split(path)
-            if not directory or not file_name:
-                logger.warning("Skipping output path without a folder or file name: %s" % path)
-                continue
-            attrs[f"OutputDirectory{index}"] = directory
-            attrs[f"OutputFilename{index}"] = file_name
-            index += 1
-        return attrs
-
-    def build_deadline_job_and_plugin_dicts(self,render_queue_item, deadline_settings, project_path, layers, previous_job_id, version, render_file):
-        """
-        Builds the required job_attrs and plugin_attrs dictionaries for submitting a job to DeadlineConnect based on the provided render queue item and settings.
-
-            Arguments:
-                render_queue_item (RenderQueueItem): The render queue item to submit job for.
-                deadline_settings (dict): The current Deadline settings from the UI.
-                project_path (str): The file path of the current After Effects project.
-                layers (bool): Whether to include layer information in the plugin attributes.
-                previous_job_id (str): The job ID of the previously submitted job to set as a dependency, if any.
-                version (str): The version of After Effects being used.
-                render_file (str): The file path of the render scene to submit.
-
-        Returns (job_attrs, plugin_attrs) for DeadlineConnect submission.
-        """
-        # Output Variables
-        # Note: ExtendScript File.name is only the (URI-encoded) file name, with no folder,
-        # so the full native path has to come from fsName.
-        output_module = render_queue_item.outputModule(render_queue_item.numOutputModules)
-        output_file_path = output_module.file.fsName
-        output_file_name = os.path.basename(output_file_path)
-        ae_project_name = os.path.basename(self.adobe.app.project.file.name)
-        job_name = f"{self.project_name} - {ae_project_name} - {render_queue_item.comp.name} - {output_module.name}"
-        start_frame = ""
-        end_frame = ""
-        frame_list = deadline_settings.get('frame_list', "")
-        override_frame_list = deadline_settings.get('override_frame_list', False)
-        first_and_last = deadline_settings.get('first_and_last', False)
-        multi_machine = deadline_settings.get('multi_machine', False)
-        submit_scene = deadline_settings.get('submit_scene', False)
-        comp_name = render_queue_item.comp.name
-        dependent_job_id = previous_job_id or ""
-        dependent_comps = False
-        is_movie = any(output_file_name.lower().endswith("." + ext.lower()) for ext in self.deadline_defaults["movie_formats"])
-
-        if override_frame_list or multi_machine:
-            # Get the frame duration and start/end times
-            frame_duration = render_queue_item.comp.frameDuration
-            frame_offset = self.adobe.app.project.displayStartFrame
-            display_start_time = render_queue_item.comp.displayStartTime
-
-            if display_start_time is not None:
-                start_frame = frame_offset + round(display_start_time / frame_duration) + round(render_queue_item.timeSpanStart / frame_duration)
-                end_frame = start_frame + round(render_queue_item.timeSpanDuration / frame_duration) - 1
-                frame_list = f"{start_frame}-{end_frame}"
-
-            if first_and_last and not multi_machine:
-                frame_list = f"{start_frame},{end_frame},{frame_list}"
-
-        current_job_dependencies = deadline_settings.get('job_dependencies', "")
-        if dependent_comps and dependent_job_id != "":
-            if current_job_dependencies == "":
-                current_job_dependencies = dependent_job_id
-            else:
-                current_job_dependencies = f"{dependent_job_id},{current_job_dependencies}"
-
-        if multi_machine:
-            job_name = f"{job_name} (multi-machine rendering {frame_list})"
-
-        # Build job_attrs dict
-        job_attrs = {
-            "Plugin": "AfterEffects",
-            "Name": job_name,
-            "UserName": getpass.getuser(),
-            "Comment": deadline_settings.get('comment', ''),
-            "Department": deadline_settings.get('department', self.project_name or ''),
-            "Group": deadline_settings.get('group', 'ae'),
-            "Pool": deadline_settings.get('pool', self.ae_default_pool),
-            "SecondaryPool": deadline_settings.get('secondary_pool', self.deadline_defaults['secondary_pool']),
-            "Priority": deadline_settings.get('priority', self.deadline_defaults['priority']),
-            "TaskTimeoutMinutes": deadline_settings.get('task_timeout_minutes', self.deadline_defaults['task_timeout_minutes']),
-            "LimitGroups": deadline_settings.get('limit_groups', ''),
-            "ConcurrentTasks": deadline_settings.get('concurrent_tasks', self.deadline_defaults['concurrent_tasks']),
-            "LimitConcurrentTasksToNumberOfCpus": deadline_settings.get('limit_concurrent_tasks_to_number_cpus', '0'),
-            "JobDependencies": current_job_dependencies,
-            "OnJobComplete": deadline_settings.get('on_job_complete', 'Nothing'),
-            "FailureDetectionTaskErrors": deadline_settings.get('failure_detection_task_errors', 8),
-            "FailureDetectionJobErrors": deadline_settings.get('failure_detection_job_errors', 20),
-        }
-        # Group Jobs into a batch
-        if dependent_comps or deadline_settings.get('group_submissions', False):
-            job_attrs["BatchName"] = f"{self.project_name} - {ae_project_name}"
-
-        # Blacklist/Whitelist
-        if deadline_settings.get('submit_allow_list_as_deny_list', False):
-            job_attrs["Blacklist"] = deadline_settings.get('machine_list', '')
-        else:
-            job_attrs["Whitelist"] = deadline_settings.get('machine_list', '')
-
-        # Submit Suspended
-        if deadline_settings.get('submit_suspended', False):
-            job_attrs["InitialStatus"] = "Suspended"
-
-        # Frame List
-        if not is_movie and multi_machine:
-            job_attrs["Frames"] = f"1-{round(deadline_settings.get('multi_machine_tasks', False))}"
-        else:
-            job_attrs["Frames"] = frame_list
-
-        # Output files
-        # Deadline needs OutputDirectoryN and OutputFilenameN as separate keys. deadlinecommand
-        # splits a full path given in OutputFilenameN for you, but the DeadlineConnect / Web
-        # Service submission does not, which left "Output Directory" empty in the Monitor.
-        output_paths = []
-        for index in range(render_queue_item.numOutputModules):
-            output_paths.append(render_queue_item.outputModule(index + 1).file.fsName)
-        job_attrs.update(self.build_deadline_output_attrs(output_paths))
-
-        # Movie/Chunk settings
-        if is_movie:
-            job_attrs["MachineLimit"] = 1
-            job_attrs["ChunkSize"] = 1000000
-        else:
-            if multi_machine:
-                job_attrs["MachineLimit"] = 0
-                job_attrs["ChunkSize"] = 1
-            else:
-                job_attrs["MachineLimit"] = deadline_settings.get('machine_limit', 0)
-                job_attrs["ChunkSize"] = deadline_settings.get('chunk_size', 15)
-        if multi_machine:
-            job_attrs["ExtraInfoKeyValue0"] = f"FrameRangeOverride={frame_list}"
-
-        # Build plugin_attrs dict
-        plugin_attrs = {
-            "SceneFile": render_file,
-            "Comp": comp_name,
-            "Version": version,
-            "SubmittedFromVersion": self.adobe.app.version,
-            "IgnoreMissingLayerDependenciesErrors": deadline_settings.get('missing_layers', False),
-            "IgnoreMissingEffectReferencesErrors": deadline_settings.get('missing_effects', False),
-            "FailOnWarnings": deadline_settings.get('fail_on_warnings', False),
-            "MultiProcess": deadline_settings.get('multi_process', False),
-            "ContinueOnMissingFootage": deadline_settings.get('missing_footage', False),
-        }
-        if deadline_settings.get('include_output_path', False):
-            # The AfterEffects plugin passes this to aerender -output, so it must be the full
-            # output file path (as the stock Deadline submitter writes it), not a folder.
-            plugin_attrs["Output"] = output_file_path
-        if multi_machine:
-            plugin_attrs["MultiMachineMode"] = True
-            plugin_attrs["MultiMachineStartFrame"] = start_frame
-            plugin_attrs["MultiMachineEndFrame"] = end_frame
-
-        if not multi_machine:
-            min_file_size = deadline_settings.get('file_size', 0)
-            delete_files_under_min_size = deadline_settings.get('delete_files', False)
-            if deadline_settings.get('fail_on_missing_file', False):
-                min_file_size = max(1, round(deadline_settings.get('file_size', 0)))
-                delete_files_under_min_size = True
-            plugin_attrs["MinFileSize"] = min_file_size
-            plugin_attrs["DeleteFilesUnderMinSize"] = delete_files_under_min_size
-            if deadline_settings.get('include_output_path', False):
-                plugin_attrs["LocalRendering"] = deadline_settings.get('local_rendering', False)
-
-        plugin_attrs["OverrideFailOnExistingAEProcess"] = deadline_settings.get('override_fail_on_existing_ae_process', False)
-        plugin_attrs["FailOnExistingAEProcess"] = deadline_settings.get('fail_on_existing_ae_process', False)
-        plugin_attrs["MemoryManagement"] = deadline_settings.get('memory_management', False)
-        plugin_attrs["ImageCachePercentage"] = round(deadline_settings.get('image_cache_percentage', 0))
-        plugin_attrs["MaxMemoryPercentage"] = round(deadline_settings.get('max_memory_percentage', 0))
-        return job_attrs, plugin_attrs
-
-    def submit_render_queue_item_to_deadlineconnect(self, job_attrs, plugin_attrs):
-        """
-            Submits a job to Deadline using DeadlineConnect with the provided job and plugin dictionaries.
-
-            Arguments:
-                job_attrs (dict): The dictionary containing job attributes for Deadline submission.
-                plugin_attrs (dict): The dictionary containing plugin attributes for Deadline submission.
-        """
-        return submit_job_to_deadlineconnect(self.deadline_host, self.deadline_port, job_attrs, plugin_attrs)
-
     def apply_and_submit(self):
         """
-            Apply the settings and submit to Deadline
+            Apply the settings, save, and submit the included rows to Deadline
         """
-        # Open dialog to ask the user if they want to save the project
-        save_project = self.question_box(
+        if not self.question_box(
             "Save Project",
             "Saving the project is required before submitting to Deadline. Do you want to save the project now?",
-        )
-
-        # Return if the user selects No
-        if not save_project:
+        ):
             return
 
         logger.debug("Applying settings and submitting to Deadline")
         self.apply_to_render_queue_items()
-
-        # Save file
-        self.adobe.app.project.save()
+        try:
+            self.session.save()
+        except base.HostError as e:
+            self.alert_box("Deadline Submission", "Could not save the project:\n\n%s" % e)
+            return
         logger.debug("Project saved")
 
-        # Submit files and save current submission settings
         self.submit_to_deadline_threaded()
         self.save_deadline_qsettings()
 
@@ -3545,7 +2368,7 @@ class AppDialog(QtGui.QWidget):
     ####################################
     def _exec_item_selection_dialog(self, title, items, target_widget):
         """
-            Show an ItemSelectionDialog parented to the Toolkit window, then delete it.
+            Show an ItemSelectionDialog parented to the window, then delete it.
         """
         dialog = ItemSelectionDialog(self.dialog_parent(), item_list=items, widget=target_widget)
         self.style_popup(dialog)
@@ -3587,99 +2410,38 @@ class AppDialog(QtGui.QWidget):
     ########################################
     def prepare_deadline_jobs(self):
         """
-            Build everything needed to submit the included rows, on the GUI thread.
-
-            All After Effects (self.adobe) and widget access happens here, so the submission
-            worker only copies files, runs AfterFX.com and talks to Deadline over HTTP.
+            Build everything needed to submit the included rows, on the GUI thread. The submission
+            worker then only copies files, runs AfterFX.com and talks to Deadline over HTTP.
 
             Returns:
-                tuple: (jobs, error_message). jobs is a list of plain dicts; rows that fail a
-                check are marked in the table and described in error_message.
+                tuple: (jobs, error_message). Rows that fail a check are marked in the table and
+                described in error_message.
         """
-        jobs = []
-        error_message = ""
-
         if not self.deadline_settings_initialized:
             self.populate_deadline_settings(wait=True)
-
-        if not self.run_project_checks():
-            return jobs, "Project checks failed"
-
         if self.active_row_count() == 0:
-            return jobs, "No render queue items available"
-
+            return [], "No render queue items available"
         deadline_settings = self.get_deadline_settings()
         if deadline_settings is None:
-            return jobs, "Could not read the Deadline settings"
+            return [], "Could not read the Deadline settings"
+        try:
+            jobs, errors = self.session.prepare_deadline(self.active_rows(), deadline_settings)
+        except SessionError as e:
+            self.warning_box("Deadline Submission", str(e))
+            return [], str(e)
+        except base.HostError as e:
+            return [], "Can't read the After Effects project: %s" % e
 
-        app_version = self.adobe.app.version
-        version = '.'.join(app_version.split('x')[0].split('.')[:2])
-        project_path = self.adobe.app.project.file.fsName
-
-        for row in range(self.ui.compTableWidget.rowCount()):
-            if self.is_row_finished(row):
-                continue
-            tableItem = self.ui.compTableWidget.item(row, 0)
-            includeCheckBox = self.ui.compTableWidget.item(row, 6)
-            useCompNameCheckBox = self.ui.compTableWidget.item(row, 5)
-            if not tableItem or not includeCheckBox or includeCheckBox.checkState() != QtCore.Qt.Checked:
-                continue
-
-            compName = tableItem.text()
-            try:
-                render_queue_item = tableItem.data(QtCore.Qt.UserRole)
-                compName = render_queue_item.comp.name
-
-                # Item Status Check
-                if render_queue_item.status != self.adobe.RQItemStatus.QUEUED:
-                    raise ValueError(f"Skipped because comp '{compName}' is not in QUEUED status (status={render_queue_item.status}).")
-
-                # Item Spaces check
-                if compName.startswith(" ") or compName.endswith(" "):
-                    raise ValueError(f"Comp name '{compName}' has spaces at the front or back. Skipping.")
-
-                # Item Special Character check
-                if not re.match(r'^[a-zA-Z0-9_]+$', compName):
-                    raise ValueError(f"Comp name '{compName}' has special characters. Only letters, numbers, and underscores are allowed. Skipping.")
-
-                use_comp_name = useCompNameCheckBox.checkState() == QtCore.Qt.Checked
-                render_queue_template = self.get_render_queue_template(row)
-                render_scene_file_path = self.get_shotgrid_template(render_queue_template, use_comp_name, compName, True)
-
-                job_attrs, plugin_attrs = self.build_deadline_job_and_plugin_dicts(
-                    render_queue_item=render_queue_item,
-                    deadline_settings=deadline_settings,
-                    project_path=project_path,
-                    layers=False,
-                    previous_job_id="",
-                    version=version,
-                    render_file=render_scene_file_path
-                )
-
-                jobs.append({
-                    "row": row,
-                    "comp_name": compName,
-                    "project_path": project_path,
-                    "render_scene_file_path": render_scene_file_path,
-                    "manifest_job": self.build_manifest_job(
-                        render_queue_item, render_scene_file_path, project_manifest=True, comp_manifest=True),
-                    "job_attrs": job_attrs,
-                    "plugin_attrs": plugin_attrs,
-                })
-
-            except Exception as e:
-                logger.debug(traceback.format_exc())
-                msg = str(e) if isinstance(e, ValueError) else f"Failed to prepare comp '{compName}': {e}"
-                error_message += msg + "\n"
-                short = "Check failed" if isinstance(e, ValueError) else "Prepare failed"
-                self.on_submission_item_update(row, short, msg, False)
-
+        error_message = ""
+        for key, message in errors.items():
+            error_message += message + "\n"
+            self.on_submission_item_update(key, "Check failed", message, False)
         return jobs, error_message
 
     def submit_to_deadline_threaded(self):
         """
-            Submits the render queue items to Deadline using a separate thread to avoid blocking the UI
-            and showing each row's progress in its status cell.
+            Submit the prepared jobs on a worker thread, showing each row's progress in its
+            status cell.
         """
         if self.is_busy():
             self.warning_box("Deadline Submission", "A submission is already running.")
@@ -3700,16 +2462,16 @@ class AppDialog(QtGui.QWidget):
 
         self.show_progress_bar(format_text="Submitting to Deadline...")
         for job in jobs:
-            self.set_row_status(job["row"], "busy", "Queued for submit", title="Waiting")
+            self.set_row_status(self.row_for_key(job["key"]), "busy", "Queued for submit", title="Waiting")
 
         # Thread parented to this widget and kept on self (named _submit_thread so it doesn't
         # shadow QObject.thread()). closeEvent refuses to close while it runs.
         self._submit_thread = QtCore.QThread(self)
-        self._submit_worker = DeadlineSubmissionWorker(jobs, self.deadline_host, self.deadline_port, self.thread_log)
+        self._submit_worker = DeadlineSubmissionWorker(jobs, self.session, self.thread_log)
         self._submit_worker.moveToThread(self._submit_thread)
 
-        # Connections. The worker lives in the other thread, so these are queued connections
-        # and every slot below runs on the GUI thread.
+        # The worker lives in the other thread, so these are queued connections and every slot
+        # below runs on the GUI thread.
         self._submit_thread.started.connect(self._submit_worker.run)
         self._submit_worker.progress.connect(self.on_submission_progress)
         self._submit_worker.item_update.connect(self.on_submission_item_update)
@@ -3720,29 +2482,23 @@ class AppDialog(QtGui.QWidget):
         self._submit_worker.finished.connect(self._submit_worker.deleteLater)
         self._submit_worker.finished.connect(self.on_submission_finished)
 
-        # Start Thread
         self._submit_thread.start()
 
-    def on_submission_item_update(self, row, short_message, detail, success=True):
+    def on_submission_item_update(self, key, short_message, detail, success=True):
         """
-            Show the submission result for a row.
-
-            Arguments:
-                row (int): The row to update.
-                short_message (str): Short text shown in the status cell.
-                detail (str): Full detail for the tooltip.
-                success (bool): Whether the row was submitted.
+            Show the submission result for a row (by row key).
         """
+        row = self.row_for_key(key)
         if success:
             self.set_row_status(row, "submitted", short_message, detail or "Submitted to Deadline")
         else:
             self.set_row_status(row, "error", short_message, detail or "Submission Failed", title="Failed")
 
-    def on_submission_row_progress(self, row, message):
+    def on_submission_row_progress(self, key, message):
         """
             Show a submission step for a row (copying, manifests, submitting).
         """
-        self.set_row_status(row, "busy", message)
+        self.set_row_status(self.row_for_key(key), "busy", message)
 
     def on_submission_progress(self, percent, message):
         """
@@ -3792,10 +2548,9 @@ class GuiThreadLogRelay(QtCore.QObject):
     """
         A logger for worker threads that hands every record to the GUI thread.
 
-        tk-aftereffects forwards each Toolkit log record to After Effects over the RPC
-        socket (engine._emit_log_message -> adobe.log_message). That socket is shared with
-        the GUI thread and is not thread safe, so logging straight from a worker thread can
-        corrupt the connection and take the Toolkit panel down. Create this on the GUI thread.
+        Log handlers set up by the host application (or a log panel in the window) aren't always
+        thread safe, so worker threads log through this relay, which hands every record to the
+        GUI thread. Create this on the GUI thread.
     """
     record = QtCore.Signal(int, str)
 
@@ -3848,38 +2603,14 @@ class _CallableWorker(QtCore.QObject):
             self.finished.emit()
 
 
-def submit_job_to_deadlineconnect(host, port, job_attrs, plugin_attrs, log=None):
-    """
-        Submit one job through DeadlineConnect (HTTP to the Web Service). Safe in any thread.
-
-        Returns:
-            str: The new job ID.
-
-        Raises:
-            Exception: If Deadline did not return a job.
-    """
-    import Deadline.DeadlineConnect as Connect
-
-    log = log or logger
-    deadline = Connect.DeadlineCon(host, port)
-    job = deadline.Jobs.SubmitJob(job_attrs, plugin_attrs)
-    log.info(f"Deadline submission results: {job}")
-
-    # If job is a dict and contains '_id', treat as success
-    if isinstance(job, dict) and '_id' in job:
-        log.info(f"Submitted Job ID: {job['_id']}")
-        return job['_id']
-
-    raise Exception(f"Deadline submission error: {job}")
-
 
 class DeadlineSubmissionWorker(QtCore.QObject):
     """
         Worker class for handling the Deadline submission process in a separate thread, allowing for progress updates
         and UI responsiveness.
 
-        It only gets plain data (from AppDialog.prepare_deadline_jobs) and never touches widgets
-        or engine.adobe: the After Effects RPC bridge and Qt widgets are not thread safe.
+        It only gets plain data (from AppDialog.prepare_deadline_jobs) and the session's run_*
+        methods, and never touches widgets or the After Effects host: neither is thread safe.
 
         Signals:
             progress (int, str): Emitted to update overall submission progress (percent, message).
@@ -3889,16 +2620,15 @@ class DeadlineSubmissionWorker(QtCore.QObject):
     """
     progress = QtCore.Signal(int, str)  # percent, message
     finished = QtCore.Signal(str, int)  # error message, num_successful_submissions
-    item_update = QtCore.Signal(int, str, str, bool)  # row, short message, detail, success
-    row_progress = QtCore.Signal(int, str)  # row, message
-    job_submitted = QtCore.Signal(int, str)  # row, Deadline job ID
+    item_update = QtCore.Signal(object, str, str, bool)  # row key, short message, detail, success
+    row_progress = QtCore.Signal(object, str)  # row key, message
+    job_submitted = QtCore.Signal(object, str)  # row key, Deadline job ID
 
-    def __init__(self, jobs, deadline_host, deadline_port, log):
+    def __init__(self, jobs, session, log):
         super(DeadlineSubmissionWorker, self).__init__()
         self.jobs = jobs
-        self.deadline_host = deadline_host
-        self.deadline_port = deadline_port
-        # Never the plain Toolkit logger here (see GuiThreadLogRelay)
+        self.session = session
+        # Thread-safe logging (see GuiThreadLogRelay)
         self.log = log
 
     @QtCore.Slot()
@@ -3908,61 +2638,31 @@ class DeadlineSubmissionWorker(QtCore.QObject):
         """
         error_message = ""
         num_successful_submissions = 0
-
         try:
             total = max(1, len(self.jobs))
             for idx, job in enumerate(self.jobs):
-                row = job["row"]
-                compName = job["comp_name"]
-                render_scene_file_path = job["render_scene_file_path"]
-                self.progress.emit(int(idx / total * 100), f"Submitting {compName} to Deadline...")
-
+                key = job["key"]
+                comp_name = job["comp_name"]
+                self.progress.emit(int(idx / total * 100), f"Submitting {comp_name} to Deadline...")
                 try:
-                    # Step 1: Copy project file
-                    self.row_progress.emit(row, "Copying render scene…")
-                    os.makedirs(os.path.dirname(render_scene_file_path), exist_ok=True)
-                    shutil.copy(job["project_path"], render_scene_file_path)
+                    job_id = self.session.run_deadline_job(
+                        job, progress=lambda message, key=key: self.row_progress.emit(key, message), log=self.log)
                 except Exception as e:
                     self.log.error(traceback.format_exc())
-                    self._fail(row, "Copy failed", f"Failed to create render scene backup for comp '{compName}': {e}")
-                    error_message += f"Failed to create render scene backup for comp '{compName}': {e}\n"
+                    self._fail(key, "Submit failed", str(e))
+                    error_message += "%s\n" % e
                     continue
-
-                try:
-                    # Step 2: Generate manifests
-                    self.row_progress.emit(row, "Manifests in AE…")
-                    AppDialog.run_manifest_job(job["manifest_job"], log=self.log)
-                except Exception as e:
-                    self.log.error(traceback.format_exc())
-                    self._fail(row, "Manifest failed", f"Failed to generate manifest file for comp '{compName}': {e}")
-                    error_message += f"Failed to generate manifest file for comp '{compName}': {e}\n"
-                    continue
-
-                try:
-                    # Step 3: Submit to Deadline
-                    self.row_progress.emit(row, "Submitting…")
-                    job_id = submit_job_to_deadlineconnect(
-                        self.deadline_host, self.deadline_port, job["job_attrs"], job["plugin_attrs"], log=self.log)
-                    num_successful_submissions += 1
-                    self.item_update.emit(row, f"Job {str(job_id)[-8:]}",
-                                          f"Submitted comp '{compName}' to Deadline. Job ID: {job_id}", True)
-                    self.job_submitted.emit(row, str(job_id))
-                except Exception as e:
-                    self.log.error(traceback.format_exc())
-                    self._fail(row, "Deadline refused", f"Failed to submit comp '{compName}' to Deadline: {e}")
-                    error_message += f"Failed to submit comp '{compName}' to Deadline: {e}\n"
-                    continue
-
-            # Final progress
+                num_successful_submissions += 1
+                self.item_update.emit(key, f"Job {str(job_id)[-8:]}",
+                                      f"Submitted comp '{comp_name}' to Deadline. Job ID: {job_id}", True)
+                self.job_submitted.emit(key, str(job_id))
             self.progress.emit(100, "Finished submitting to Deadline")
-
         except Exception as e:
             self.log.error(traceback.format_exc())
             error_message += str(e)
-
         finally:
             # Always emit, so the UI is unlocked and the thread is stopped.
             self.finished.emit(error_message, num_successful_submissions)
 
-    def _fail(self, row, short_message, detail):
-        self.item_update.emit(row, short_message, detail, False)
+    def _fail(self, key, short_message, detail):
+        self.item_update.emit(key, short_message, detail, False)
