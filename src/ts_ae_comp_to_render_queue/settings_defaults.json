@@ -15,8 +15,8 @@
     ],
 
     "deadline_defaults": {
-        "secondary_pool": "ae-renderfarm",
-        "group": "ae",
+        "secondary_pool": "",
+        "group": "territory-aerender-cpu16-ram128-zen5",
         "department": "",
         "priority": 30,
         "task_timeout_minutes": 0,
@@ -33,8 +33,8 @@
         "failure_detection_task_errors": 8,
         "failure_detection_job_errors": 20
     },
-    "deadline_host": "ldn-dl-rcs",
-    "deadline_port": 8081,
+    "deadline_host": "territory.render.sparkcloud.studio",
+    "deadline_port": 4434,
     "qsettings_ignore_list": ["pool"],
 
     "publish": {
