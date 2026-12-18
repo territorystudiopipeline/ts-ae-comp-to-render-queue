@@ -36,7 +36,7 @@ class FakeConnect(object):
 
 
 def settings(**values):
-    data = {"deadline_host": "farm.example", "deadline_port": 4433}
+    data = {"deadline_host": "farm.example", "deadline_port": 4434}
     data.update(values)
     return Settings(data)
 
@@ -45,8 +45,8 @@ def test_defaults_use_the_tls_web_service():
     from ts_ae_comp_to_render_queue.settings import load_settings
     conn = connection.connection_settings(load_settings([]))
     assert (conn["host"], conn["port"], conn["use_tls"], conn["verify_tls"]) == (
-        "territory.render.sparkcloud.studio", 4433, True, True)
-    assert connection.describe(conn) == "https://territory.render.sparkcloud.studio:4433"
+        "territory.render.sparkcloud.studio", 4434, True, True)
+    assert connection.describe(conn) == "https://territory.render.sparkcloud.studio:4434"
 
 
 def test_plain_http_keeps_the_old_call():
@@ -64,7 +64,7 @@ def test_tls_passes_the_ca_certificate(tmp_path, monkeypatch):
     assert conn["ca_cert"] == os.path.normpath(str(ca))
     fake = FakeConnect()
     connection.connect(conn, fake)
-    assert fake.calls == [("farm.example", 4433,
+    assert fake.calls == [("farm.example", 4434,
                            {"useTls": True, "caCert": os.path.normpath(str(ca)), "insecure": False})]
 
 
@@ -97,7 +97,7 @@ def test_submission_error_names_the_server(monkeypatch):
     fake = FakeConnect(reply="Error: 401 Unauthorized")
     monkeypatch.setattr(connection, "connect", lambda conn: fake.DeadlineCon(conn["host"], conn["port"]))
     conn = connection.connection_settings(settings(deadline_use_tls=True))
-    with pytest.raises(Exception, match=r"https://farm.example:4433\): Error: 401"):
+    with pytest.raises(Exception, match=r"https://farm.example:4434\): Error: 401"):
         submit.submit_job(conn, {}, {})
 
 
@@ -106,4 +106,4 @@ def test_job_fetch_uses_the_same_connection(monkeypatch):
     monkeypatch.setattr(connection, "connect", lambda conn: fake.DeadlineCon(conn["host"], conn["port"]))
     result = jobs.fetch_jobs(connection.connection_settings(settings()), ["abc"])
     assert result["abc"]["state"] == jobs.NOT_FOUND
-    assert fake.calls[0][:2] == ("farm.example", 4433)
+    assert fake.calls[0][:2] == ("farm.example", 4434)

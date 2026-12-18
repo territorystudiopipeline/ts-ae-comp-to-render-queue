@@ -227,7 +227,7 @@ Submissions and the job monitor both reach the Deadline Web Service through
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `deadline_host` / `deadline_port` | `territory.render.sparkcloud.studio` / `4433` | Web Service address |
+| `deadline_host` / `deadline_port` | `territory.render.sparkcloud.studio` / `4434` | Web Service address |
 | `deadline_use_tls` | `true` | HTTPS (needs DeadlineConnect from Deadline 10.1+) |
 | `deadline_ca_cert` | `""` | CA certificate (.crt/.pem) for the Web Service; empty uses the system's trusted CAs. May use `{package_root}`, `$VAR` / `%VAR%` |
 | `deadline_verify_tls` | `true` | Check the server certificate; switch off only to diagnose |

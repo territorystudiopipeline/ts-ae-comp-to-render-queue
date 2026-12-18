@@ -31,7 +31,7 @@ class SettingsTests(unittest.TestCase):
         settings = settings_mod.load_settings([])
         self.assertEqual(settings.get("default_first_frame"), 1001)
         self.assertEqual(settings.get("deadline_host"), "territory.render.sparkcloud.studio")
-        self.assertEqual(settings.get("deadline_port"), 4433)
+        self.assertEqual(settings.get("deadline_port"), 4434)
         self.assertEqual(settings.get("deadline_defaults")["frames_per_task"], 35)
         self.assertEqual(settings.get_setting("missing", "fallback"), "fallback")
 
@@ -54,7 +54,7 @@ class SettingsTests(unittest.TestCase):
 
         defaults = settings.get("deadline_defaults")
         self.assertEqual(defaults["priority"], 70)
-        self.assertEqual(defaults["group"], "ae")  # untouched keys survive
+        self.assertEqual(defaults["group"], "territory-aerender-cpu16-ram128-zen5")  # untouched keys survive
         self.assertEqual(settings.get("qsettings_ignore_list"), [])
 
     def test_missing_or_broken_override_fails_loudly(self):
