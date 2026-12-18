@@ -66,8 +66,6 @@ class AppDialog(QtWidgets.QWidget):
         self.first_frame = settings.get("default_first_frame")
         self.last_frame = settings.get("default_last_frame")
         self.deadline_defaults = settings.get("deadline_defaults")
-        self.deadline_host = settings.get("deadline_host")
-        self.deadline_port = settings.get("deadline_port")
         self.qsettings_ignore_list = settings.get("qsettings_ignore_list") or []
         self.render_preset_movie_formats = settings.get("render_preset_movie_formats")
 
@@ -795,7 +793,7 @@ class AppDialog(QtWidgets.QWidget):
     def deadline_job_monitor(self):
         if self._deadline_monitor is None:
             self._deadline_monitor = deadline_monitor.DeadlineJobMonitor(
-                self.deadline_host, self.deadline_port, parent=self)
+                self.session.deadline_connection(), parent=self)
             self._deadline_monitor.job_updated.connect(self.on_deadline_job_updated)
             self._deadline_monitor.error.connect(self.on_deadline_monitor_error)
         return self._deadline_monitor

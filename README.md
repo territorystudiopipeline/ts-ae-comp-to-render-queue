@@ -222,6 +222,19 @@ The window uses the studio `ts_qt_utils` package: `StyleLoader` (dark theme) plu
 
 ## Deadline jobs
 
+Submissions and the job monitor both reach the Deadline Web Service through
+`services/deadline/connection.py`, configured by these settings:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `deadline_host` / `deadline_port` | `territory.render.sparkcloud.studio` / `4433` | Web Service address |
+| `deadline_use_tls` | `true` | HTTPS (needs DeadlineConnect from Deadline 10.1+) |
+| `deadline_ca_cert` | `""` | CA certificate (.crt/.pem) for the Web Service; empty uses the system's trusted CAs. May use `{package_root}`, `$VAR` / `%VAR%` |
+| `deadline_verify_tls` | `true` | Check the server certificate; switch off only to diagnose |
+
+Set the CA path for a site in an override file listed in `TS_COMP_TO_RQ_SETTINGS`. A submission
+error names the server it tried (`https://host:port`) next to Deadline's reply.
+
 - After a successful submission each item is unqueued in the render queue (so Render Locally or
   Submit don't send it again) and its **Comment** gets `[Deadline <job id> <state>]`; any other
   comment text is kept. There's no extra save: the tag is stored at the next normal save (After

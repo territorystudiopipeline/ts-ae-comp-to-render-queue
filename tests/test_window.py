@@ -158,7 +158,7 @@ def test_local_render_is_followed_to_the_end(window):
 def test_deadline_submission_links_the_job(window, monkeypatch):
     submitted = []
     monkeypatch.setattr(deadline_submit, "submit_job",
-                        lambda host, port, job, plugin, log=None: submitted.append(job["Name"]) or "65aa00bb11cc22dd33ee44ff")
+                        lambda connection, job, plugin, log=None: submitted.append(job["Name"]) or "65aa00bb11cc22dd33ee44ff")
     table = window.ui.compTableWidget
     for comp in ("sq010_titles", "sq010_sh020_comp"):
         table.item(row_of(window, comp), 6).setCheckState(QtCore.Qt.Unchecked)

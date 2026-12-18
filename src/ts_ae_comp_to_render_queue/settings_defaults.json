@@ -33,8 +33,11 @@
         "failure_detection_task_errors": 8,
         "failure_detection_job_errors": 20
     },
-    "deadline_host": "ldn-dl-rcs",
-    "deadline_port": 8081,
+    "deadline_host": "territory.render.sparkcloud.studio",
+    "deadline_port": 4433,
+    "deadline_use_tls": true,
+    "deadline_ca_cert": "",
+    "deadline_verify_tls": true,
     "qsettings_ignore_list": ["pool"],
 
     "publish": {

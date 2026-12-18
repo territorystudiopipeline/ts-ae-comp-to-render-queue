@@ -26,14 +26,14 @@ class _FetchWorker(QtCore.QObject):
     """Runs fetch_jobs on the monitor's thread; talks to the GUI only through signals."""
     fetched = QtCore.Signal(object, str)  # {job_id: info}, error text
 
-    def __init__(self, host, port):
+    def __init__(self, connection):
         super(_FetchWorker, self).__init__()
-        self.host, self.port = host, port
+        self.connection = connection
 
     @QtCore.Slot(object)
     def fetch(self, job_ids):
         try:
-            self.fetched.emit(fetch_jobs(self.host, self.port, job_ids), "")
+            self.fetched.emit(fetch_jobs(self.connection, job_ids), "")
         except Exception as e:
             self.fetched.emit({}, str(e) or e.__class__.__name__)
 
@@ -48,7 +48,7 @@ class DeadlineJobMonitor(QtCore.QObject):
         Follow Deadline jobs while the window is open.
 
         Usage:
-            monitor = DeadlineJobMonitor(host, port, parent=dialog)
+            monitor = DeadlineJobMonitor(connection, parent=dialog)
             monitor.job_updated.connect(...)
             monitor.set_jobs(["6a3f..."])   # starts polling
 
@@ -65,9 +65,10 @@ class DeadlineJobMonitor(QtCore.QObject):
 
     _fetch_requested = QtCore.Signal(object)
 
-    def __init__(self, host, port, parent=None):
+    def __init__(self, connection, parent=None):
+        """connection: from services.deadline.connection.connection_settings()."""
         super(DeadlineJobMonitor, self).__init__(parent)
-        self.host, self.port = host, port
+        self.connection = connection
         self._jobs = set()
         self._in_flight = False
         self._timer = QtCore.QTimer(self)
@@ -126,7 +127,7 @@ class DeadlineJobMonitor(QtCore.QObject):
         if self._thread is not None:
             return
         self._thread = QtCore.QThread()
-        self._worker = _FetchWorker(self.host, self.port)
+        self._worker = _FetchWorker(self.connection)
         self._worker.moveToThread(self._thread)
         self._fetch_requested.connect(self._worker.fetch, QtCore.Qt.QueuedConnection)
         self._worker.fetched.connect(self._on_fetched, QtCore.Qt.QueuedConnection)

@@ -92,9 +92,12 @@ def job_info(job):
             "name": props.get("Name") or ""}
 
 
-def fetch_jobs(host, port, job_ids):
+def fetch_jobs(connection, job_ids):
     """
         Ask the Deadline Web Service about some jobs. Safe in any thread.
+
+        Args:
+            connection (dict): from connection.connection_settings() (host, port, TLS).
 
         Returns:
             dict: {job_id: job_info(...)}; jobs Deadline doesn't know are NOT_FOUND.
@@ -102,14 +105,14 @@ def fetch_jobs(host, port, job_ids):
         Raises:
             Exception: If Deadline can't be reached.
     """
-    import Deadline.DeadlineConnect as Connect
+    from .connection import connect, describe
 
-    deadline = Connect.DeadlineCon(host, port)
+    deadline = connect(connection)
     job_ids = list(job_ids)
     jobs = deadline.Jobs.GetJobs(job_ids)
     if not isinstance(jobs, list):
         # DeadlineConnect returns the error text as a string
-        raise Exception(str(jobs))
+        raise Exception("%s: %s" % (describe(connection), jobs))
     result = {}
     for job in jobs:
         if isinstance(job, dict) and job.get("_id") in job_ids:

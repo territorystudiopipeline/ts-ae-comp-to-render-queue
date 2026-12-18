@@ -280,10 +280,11 @@ def test_prepare_submit_and_link(make_session, tmp_path, monkeypatch):
 
     submitted = []
     monkeypatch.setattr(deadline_submit, "submit_job",
-                        lambda host, port, job, plugin, log=None: submitted.append((host, port)) or "job123")
+                        lambda connection, job, plugin, log=None: submitted.append(
+                            (connection["host"], connection["port"], connection["use_tls"])) or "job123")
     steps = []
     assert session.run_deadline_job(jobs[0], progress=steps.append) == "job123"
-    assert submitted == [("ldn-dl-rcs", 8081)]
+    assert submitted == [("territory.render.sparkcloud.studio", 4433, True)]
     assert steps == ["Copying render scene…", "Manifests in AE…", "Submitting…"]
     assert session._script_transport.runs[0][1]["comps"][0]["name"] == "sq010_sh010_comp"
     assert [r[0] for r in session._script_transport.runs] == [

@@ -14,6 +14,7 @@ import re
 import shutil
 
 from .. import frame_ranges
+from . import connection as deadline_connection
 
 logger = logging.getLogger(__name__)
 
@@ -186,23 +187,24 @@ def build_job(item, project, deadline_settings, defaults, render_file, project_l
     return job_attrs, plugin_attrs
 
 
-def submit_job(host, port, job_attrs, plugin_attrs, log=None):
+def submit_job(connection, job_attrs, plugin_attrs, log=None):
     """
-    Submit one job through DeadlineConnect (HTTP to the Web Service). Safe in any thread.
+    Submit one job through DeadlineConnect (the Web Service). Safe in any thread.
 
+    :param connection: from connection.connection_settings() (host, port, TLS).
     :returns: the new job ID.
     :raises Exception: if Deadline didn't return a job.
     """
-    import Deadline.DeadlineConnect as Connect
-
     log = log or logger
-    deadline = Connect.DeadlineCon(host, port)
+    deadline = deadline_connection.connect(connection)
     job = deadline.Jobs.SubmitJob(job_attrs, plugin_attrs)
     log.info("Deadline submission results: %s", job)
     if isinstance(job, dict) and "_id" in job:
         log.info("Submitted Job ID: %s", job["_id"])
         return job["_id"]
-    raise Exception("Deadline submission error: %s" % (job,))
+    # DeadlineConnect returns the error text (connection refused, TLS, 401...) as a string
+    raise Exception("Deadline submission error (%s): %s"
+                    % (deadline_connection.describe(connection), job))
 
 
 def run_job(job, run_manifests, submit, progress=None, log=None):

@@ -20,6 +20,7 @@ from ..host.aftereffects.transports import AfterFXComTransport
 from . import naming
 from . import planner
 from . import publish as publish_service
+from .deadline import connection as deadline_connection
 from .deadline import jobs as deadline_jobs
 from .deadline import submit as deadline_submit
 from .render_follower import RenderFollower
@@ -314,14 +315,17 @@ class Session(object):
                          "job_attrs": job_attrs, "plugin_attrs": plugin_attrs})
         return jobs, errors
 
+    def deadline_connection(self):
+        """How to reach the Deadline Web Service (host, port, TLS) from the settings."""
+        return deadline_connection.connection_settings(self.settings)
+
     def run_deadline_job(self, job, progress=None, log=None):
         """Copy, manifests, submit for one job. Safe in a worker thread. Returns the job id."""
         log = log or self.log
         return deadline_submit.run_job(
             job, lambda args, scene: self.run_manifests(args, scene, log=log),
             lambda job_attrs, plugin_attrs: deadline_submit.submit_job(
-                self.settings.get("deadline_host"), self.settings.get("deadline_port"),
-                job_attrs, plugin_attrs, log=log),
+                self.deadline_connection(), job_attrs, plugin_attrs, log=log),
             progress=progress, log=log)
 
     def link_jobs(self, submitted):

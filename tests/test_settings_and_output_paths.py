@@ -30,8 +30,8 @@ class SettingsTests(unittest.TestCase):
     def test_defaults_match_the_toolkit_config(self):
         settings = settings_mod.load_settings([])
         self.assertEqual(settings.get("default_first_frame"), 1001)
-        self.assertEqual(settings.get("deadline_host"), "ldn-dl-rcs")
-        self.assertEqual(settings.get("deadline_port"), 8081)
+        self.assertEqual(settings.get("deadline_host"), "territory.render.sparkcloud.studio")
+        self.assertEqual(settings.get("deadline_port"), 4433)
         self.assertEqual(settings.get("deadline_defaults")["frames_per_task"], 35)
         self.assertEqual(settings.get_setting("missing", "fallback"), "fallback")
 
