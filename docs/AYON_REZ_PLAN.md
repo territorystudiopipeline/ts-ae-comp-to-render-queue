@@ -1,5 +1,14 @@
 # Plan: render queue tool as a rez package, published through AYON
 
+> **Changed (2026-12-23): publishing now uses headless CookBook, not AYON's Publisher.** Each item
+> ticked to publish gets a publish file next to its render scene and a `cookbook-publish` Deadline
+> job (see the README, "Publishing with headless CookBook", and decision 0001 in the studio
+> knowledge, `knowledge/after-effects/`). So the tool's AYON creator, the `ayon_plugins/` folder,
+> `TS_AYON_CREATE_PATHS`, the fork's `enabled` switch for AYON's render creator, D4, D5 and risks
+> S4 and R4 no longer apply. Output paths no longer carry the work file version, and files are
+> always named after the comp (the Use Comp Name option is gone). Sections 5 and 6.3 below
+> describe the earlier design and are kept for the record.
+
 Status: **agreed; phases 1 (rez package), 2 (After Effects host) and 3 (services and window) done** on the `AyonConversion` branch. Pieces
 marked *(exists)* are built; everything else is still to do.
 

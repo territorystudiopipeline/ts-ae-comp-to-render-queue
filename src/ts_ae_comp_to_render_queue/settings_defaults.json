@@ -48,6 +48,30 @@
                  "folder_types": ["Shot", "Sequence", "Asset", "MasterAsset"]}
             ],
             "task": "{workfile_task}"
+        },
+        "cookbook": {
+            "recipe": "graphics",
+            "command": "cookbook-publish.bat",
+            "strict": true,
+            "overwrite": false,
+            "job": {
+                "Plugin": "CommandLine",
+                "Name": "__JOB_NAME__",
+                "Group": "territory-utility-cpu8-ram16",
+                "Department": "__DEPARTMENT__",
+                "Comment": "CookBook publish",
+                "Priority": 50,
+                "Frames": "0",
+                "MachineLimit": 1,
+                "OverrideTaskFailureDetection": true,
+                "FailureDetectionTaskErrors": 1,
+                "TaskTimeoutMinutes": 30,
+                "OnTaskTimeout": "Error"
+            },
+            "plugin": {
+                "Executable": "C:\\Windows\\System32\\cmd.exe",
+                "Arguments": "__ARGUMENTS__"
+            }
         }
     },
 
@@ -66,11 +90,8 @@
         ],
         "project_render_root": "{root[work]}/{project[name]}/artists/{user[name]}/aftereffects/renders",
 
-        "mov_render": "{render_root}/{name}/v{version:0>3}/{ext}/{name}_v{version:0>3}.{ext}",
-        "seq_render": "{render_root}/{name}/v{version:0>3}/{ext}/{name}_v{version:0>3}.{frame}.{ext}",
-        "render_scene": "{render_root}/{name}/v{version:0>3}/{ext}/aep/{name}_v{version:0>3}.aep",
-        "mov_render_comp": "{render_root}/{name}/v{version:0>3}/{ae_comp_name}/{ext}/{ae_comp_name}_v{version:0>3}.{ext}",
-        "seq_render_comp": "{render_root}/{name}/v{version:0>3}/{ae_comp_name}/{ext}/{ae_comp_name}_v{version:0>3}.{frame}.{ext}",
-        "comp_render_scene": "{render_root}/{name}/v{version:0>3}/{ae_comp_name}/{ext}/aep/{ae_comp_name}_v{version:0>3}.aep"
+        "mov_render": "{render_root}/{name}/{ae_comp_name}/{ext}/{ae_comp_name}.{ext}",
+        "seq_render": "{render_root}/{name}/{ae_comp_name}/{ext}/{ae_comp_name}.{frame}.{ext}",
+        "render_scene": "{render_root}/{name}/{ae_comp_name}/{ext}/aep/{ae_comp_name}.aep"
     }
 }

@@ -1,13 +1,14 @@
 # ts-ae-comp-to-render-queue
 
 Adds After Effects comps to the render queue, applies the studio output templates, renders
-locally or submits to Deadline 10 (through DeadlineConnect), and publishes the results through
-AYON.
+locally or submits to Deadline 10 (through DeadlineConnect), and publishes the results with
+headless CookBook (`cookbook-publish`) on the farm.
 
 **Status: v2 in progress (AYON).** This branch is a rez package for AYON. The window runs on
 QtPy and the session, with no Toolkit code left. It hasn't been run in a real After Effects yet.
-AYON publishing through the tool's own creator (phase 4) and the panel button (phase 5) are next;
-see [the plan](docs/AYON_REZ_PLAN.md). Toolkit projects keep using `v1.4.x`, which
+Publishing moved from AYON's Publisher to headless CookBook (decision 0001 in the studio
+knowledge, `knowledge/after-effects/`); the panel button (phase 5) is next. See
+[the plan](docs/AYON_REZ_PLAN.md). Toolkit projects keep using `v1.4.x`, which
 ts-config-default2 pins by git tag.
 
 ```bash
@@ -28,7 +29,10 @@ The rez package is `ts_ae_comp_to_render_queue`; rez package names can't contain
 
 - adds `{root}/src` to `PYTHONPATH`;
 - sets `TS_AE_COMP_TO_RENDER_QUEUE_ROOT`;
-- adds `{root}/ayon_plugins/publish` to `PYBLISHPLUGINPATH`.
+- adds the panel button to `TS_AYON_AE_TOOLS`.
+
+It weakly requires `cookbook`: the publish job runs `cookbook-publish` with this session's
+environment, so CookBook must be in the After Effects resolve for publishing to work.
 
 After Effects starts inside a rez resolve from the studio's `ayon-launch-environment` addon, so a
 version is picked by changing that addon's After Effects request.
@@ -47,12 +51,11 @@ src/ts_ae_comp_to_render_queue/
   services/                    the session (all the window's actions), frame ranges, the apply planner,
                                render follower, frame counting, Deadline jobs and submission
   testing/demo_project.py      a demo project (sequence work file with shot comps)
-  integrations/ayon/           the only code that imports AYON (launch, context, render instances)
+  integrations/ayon/           the only code that imports AYON (launch, context, publish settings)
   ui/                          the window (main_window.py, layout.py, theme, icons), render and
                                Deadline monitors (Qt timers and threads), window.py (open/raise)
   cli.py                       ping / snapshot / selftest / demo
 presets/                       output module presets (.aep)
-ayon_plugins/publish/          AYON publish plug-ins (frame range from the render queue item)
 resources/                     Qt Designer source for the window (not installed)
 docs/AYON_REZ_PLAN.md          the plan for v2
 tests/                         pytest; ae_mock/ is a mock After Effects for the JSX
@@ -131,42 +134,60 @@ python -m ts_ae_comp_to_render_queue selftest --ae-version 26.0
 
 ## Output paths
 
-`output_paths.py` builds the render paths. The six Toolkit templates per entity type
-(`ae_<entity>_work_mov_render` and so on) differed only in their render root. There are now six
-templates that use `{render_root}`, plus a render root picked by AYON folder type. Renders always
-go to the work file's context, next to the AYON work files:
+`output_paths.py` builds the render paths: three templates (movies, image sequences, the render
+scene) that use `{render_root}`, plus a render root picked by AYON folder type. Renders always go to
+the work file's context, next to the AYON work files:
 
 | | Setting (`output_templates`) | Default |
 |---|---|---|
 | Render root | `render_root_profiles` | `{root[work]}/{project[name]}{folder[path]}/_work/{app}/renders`, i.e. the anatomy work directory plus `renders` |
 | Render root without a folder | `project_render_root` | `{root[work]}/{project[name]}/artists/{user[name]}/aftereffects/renders` |
 | `{name}` | | the task name, plus the work file's comment when it has one: `comp`, `comp_cleanup` |
-| `{version}` | `workfile_regex` | read from the work file name (3 digits) |
+| `{ae_comp_name}` | | the comp name: output files are always named after the comp |
 | `{frame}` | `sequence_frame_token` | `[####]` (After Effects' sequence token) |
 
-AYON names work files `{folder[name]}_{task[name]}_v###<_{comment}>.aep` (anatomy `work` template
-`default`). The default `workfile_regex` reads only the version and the comment; a pattern with a
-`name` group (Toolkit style) is still honoured.
+Output paths carry **no version**. The version is added when CookBook publishes: each product
+takes the next AYON version (`follow_workfile_version` is off in the studio settings). CookBook reads
+the comp name from the output file name. The work file name must still have a version
+(`workfile_regex`), and its comment keeps renders of different work files apart.
 
-For a shot comp in `/shots/sq010/sh010`, work file `sh010_comp_v007.aep`, the EXR preset and
-Use Comp Name: `X:/<project>/shots/sq010/sh010/_work/aftereffects/renders/comp/v007/MainComp/exr/MainComp_v007.[####].exr`.
+For a shot comp `MainComp` in `/shots/sq010/sh010`, work file `sh010_comp_v007.aep` and the EXR
+preset: `X:/<project>/shots/sq010/sh010/_work/aftereffects/renders/comp/MainComp/exr/MainComp.[####].exr`,
+with the render scene at `.../comp/MainComp/exr/aep/MainComp.aep`.
 
-## Publishing with AYON (in progress)
+Because there's no version, a new render of a comp writes over the last one. Submitting or
+rendering is refused while a Deadline job of the same files is still queued or rendering (its last
+known state, from the item's comment).
 
-The tool renders (locally or on Deadline) to the template paths above, and keeps one AYON publish
-instance per render queue item. The AYON Publisher publishes the files already rendered at each
-item's output path (render target **Use existing frames**). Publishing stays a manual step after
-the render.
+## Publishing with headless CookBook (in progress)
 
-- **The creator** (`integrations/ayon/creator.py`, identifier `ts_render_queue`) replaces
-  ayon-aftereffects' render creator. Its product base type is `render`, so AYON's After Effects
-  publish plug-ins handle its instances. It reads the same project settings as AYON's creator
-  (`aftereffects/create/RenderCreator`): the product types offered are `product_type_items`
-  (Graphics, Slap Comp, PreComp; the first is the default), plus `mark_for_review` and
-  `default_variants` (`Main` when empty). The `enabled` switch there only turns off AYON's creator.
-  `ayon_plugins/create/create_ts_render_queue.py` is the file AYON discovers.
-- **Product names** come from AYON's product name profiles, for each instance's own folder and task
-  (`GFX_{Composition}_`, `SLAP_{folder[name]}_slap`, `PRC_{folder[name]}_{variant}`).
+Publishing is always done on the farm. For each item ticked **Publish**:
+
+1. When it's submitted (or rendered locally), a **publish file** is written next to its render
+   scene: `.../aep/<comp>.publish.json`. It holds the project, folder path, task, product type,
+   variant, review, output paths, frame range, the render scene (published with the render as the
+   work file that made it), the artist's work file and their AYON user name.
+2. A **`cookbook-publish` job** is submitted to Deadline: `cookbook-publish --project <project>
+   --recipe graphics --collect <publish file> --strict --author <AYON user>`. After a farm render it
+   waits for the render job (same Deadline batch); after a local render it's sent when the render
+   ends. The job and recipe come from the `publish.cookbook` setting, the same job the Nuke Render
+   Submitter sends.
+3. On the Worker, CookBook's SceneAnalyzer reads the publish file and publishes the renders and the
+   render scene with the `graphics` recipe.
+
+The job gets this session's environment without AYON's own variables and folders (the Workers have
+their own AYON login), and Deadline's Python API folders go in `TS_DEADLINE_API_PATH`.
+
+- **Publish settings** are kept in the After Effects project, one metadata record per comp
+  (`id` `ts_render_queue.publish`). AYON's After Effects host ignores them: they aren't AYON
+  instances, and AYON's Publisher doesn't see them.
+- **Product types** come from the project's `aftereffects/create/RenderCreator` settings
+  (`product_type_items`: Graphics, Slap Comp, PreComp; the first is the default), as AYON's own
+  creator offers them, plus `mark_for_review`.
+- **Product names** in the window come from CookBook's `cookbook.product_name` with the host name
+  `aftereffects`, so they match what the farm publish makes (`GFX_{Composition}_`,
+  `SLAP_{folder[name]}_slap`, `PRC_{folder[name]}_{variant}`). Without CookBook in the resolve they
+  aren't shown.
 - **Publish context:** renders stay in the work file's context; each item publishes to the folder
   its comp name starts with (`publish.naming` setting). The default rule takes the longest leading
   part of the comp name, split at `_`, that names a Shot, Sequence, Asset or MasterAsset folder
@@ -174,29 +195,15 @@ the render.
   `sq010_titles` → `sq010`. A name used by several folders is flagged, never guessed; no match keeps
   the work file's context. The task is the work file's task when the folder has it. Regex rules
   (`"match": "regex"`, a `folder` group) are available for other naming.
-- **In the window** (shown only inside AYON): **Publish** (the instance's active flag; off by default,
-  `publish.default_active`), **Product Type** (the creator's types), **Variant**, **Publish To**
-  (click to pick any folder: shots, sequences, assets, master assets) and **Task** (the target folder's
-  tasks). Picking a folder or task applies to all selected rows. **Apply** also creates or updates
-  the AYON instances and shows each row's product name; a problem (missing task, same product twice)
-  shows as a warning on the row. Removing a row removes its instance. Finished rows show what they
-  publish as.
-- **Two items, one product** (e.g. two Slap Comps on one shot): refused when instances are synced (the
-  instance is left inactive) and by `ValidateUniqueProducts`.
-- **Publish plug-ins** (`ayon_plugins/publish`, on `PYBLISHPLUGINPATH`):
-  - the frame range comes from the render queue item (usually the work area), not the comp;
-  - `ValidatePublishContext`: the item's folder and task exist (AYON's "instance in context" check
-    is turned off for these instances, since they publish to other contexts on purpose);
-  - `ValidateUniqueProducts`.
-
-Rules for comps published this way:
-
-- Each comp needs exactly one render queue item. AYON's Validate Render Queue rejects
-  duplicates and offers a Repair. Adding comps in the window skips comps already queued.
-- Clear Finished must not remove the item before publishing. The item's output path is how the
-  Publisher finds the files.
-- Collecting a publish re-queues items that are Done. That's AYON's behaviour, so expect those
-  items to show as queued again afterwards.
+- **In the window** (shown only inside AYON): **Publish** (off by default, `publish.default_active`),
+  **Product Type**, **Variant**, **Publish To** (click to pick any folder: shots, sequences, assets,
+  master assets) and **Task** (the target folder's tasks). Picking a folder or task applies to all
+  selected rows. **Apply** stores the settings and shows each row's product name; a problem (missing
+  folder, same product twice) shows as a warning on the row. A row that publishes needs a folder and
+  a task before it can be rendered.
+- **Two items, one product** (e.g. two Slap Comps on one shot): refused; the item is left unticked.
+- A publish job that fails to submit doesn't undo the render: the row says so, and the render can
+  be published by hand with CookBook.
 
 ## Look (ts_qt_utils)
 

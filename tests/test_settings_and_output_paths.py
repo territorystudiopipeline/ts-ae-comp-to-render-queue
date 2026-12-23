@@ -79,58 +79,56 @@ class OutputPathTests(unittest.TestCase):
         self.templates = settings.get("output_templates")
         self.movie_formats = settings.get("render_preset_movie_formats")
 
-    def build(self, data, preset, use_comp_name=False, render_scene=False, workfile="sh010_comp_v003.aep"):
+    def build(self, data, preset, render_scene=False, workfile="sh010_comp_v003.aep"):
         return output_paths.build_output_path(
-            self.templates, data, preset, self.movie_formats, workfile, "MainComp", use_comp_name, render_scene)
+            self.templates, data, preset, self.movie_formats, workfile, "MainComp", render_scene)
 
-    def test_shot_paths_match_the_toolkit_templates(self):
-        # ae_shot_work_*: @shot_root/_work/aftereffects/renders/{name}/v{version}/...
-        renders = ROOT + "/ABC_project/sequences/sq010/sh010/_work/aftereffects/renders/comp/v003"
+    def test_files_are_named_after_the_comp_without_a_version(self):
+        # The version is added when CookBook publishes (the next AYON version)
+        renders = ROOT + "/ABC_project/sequences/sq010/sh010/_work/aftereffects/renders/comp/MainComp"
         data = context("/sequences/sq010/sh010", "Shot")
         exr, mov = "exr_workingSpace_RGBA.aep", "mov_prores422_RGB.aep"
         expected = {
-            (exr, False, False): renders + "/exr/comp_v003.[####].exr",
-            (mov, False, False): renders + "/mov/comp_v003.mov",
-            (exr, False, True): renders + "/exr/aep/comp_v003.aep",
-            (exr, True, False): renders + "/MainComp/exr/MainComp_v003.[####].exr",
-            (mov, True, False): renders + "/MainComp/mov/MainComp_v003.mov",
-            (mov, True, True): renders + "/MainComp/mov/aep/MainComp_v003.aep",
+            (exr, False): renders + "/exr/MainComp.[####].exr",
+            (mov, False): renders + "/mov/MainComp.mov",
+            (exr, True): renders + "/exr/aep/MainComp.aep",
+            (mov, True): renders + "/mov/aep/MainComp.aep",
         }
-        for (preset, use_comp_name, render_scene), path in expected.items():
-            self.assertEqual(self.build(data, preset, use_comp_name, render_scene), os.path.normpath(path))
+        for (preset, render_scene), path in expected.items():
+            self.assertEqual(self.build(data, preset, render_scene), os.path.normpath(path))
 
     def test_other_folder_types_use_their_folder_path(self):
         for folder_path, folder_type in (("/sequences/sq010", "Sequence"),
                                          ("/assets/characters/hero/heroA", "Asset")):
             path = self.build(context(folder_path, folder_type), "png_16bit_RGBA.aep")
             self.assertEqual(path, os.path.normpath(
-                ROOT + "/ABC_project" + folder_path + "/_work/aftereffects/renders/comp/v003/png/comp_v003.[####].png"))
+                ROOT + "/ABC_project" + folder_path + "/_work/aftereffects/renders/comp/MainComp/png/MainComp.[####].png"))
 
     def test_project_context_uses_the_artist_area(self):
         # ae_project_work_*: artists/{User}/aftereffects/renders
         path = self.build(context(task="layout"), "mov_prores4444_RGB.aep", workfile="ABC_layout_v012.aep")
         self.assertEqual(path, os.path.normpath(
-            ROOT + "/ABC_project/artists/jdoe/aftereffects/renders/layout/v012/mov/layout_v012.mov"))
+            ROOT + "/ABC_project/artists/jdoe/aftereffects/renders/layout/MainComp/mov/MainComp.mov"))
 
     def test_studio_anatomy_layout(self):
         # anatomy work template: {root[work]}/{project[name]}/{hierarchy}/{folder[name]}/_work/{app}
         # with work files named {folder[name]}_{task[name]}_v###<_{comment}>.aep
         data = context("/shots/sq010/sh010", "Shot")
-        path = self.build(data, "exr_workingSpace_RGBA.aep", use_comp_name=True, workfile="sh010_comp_v007.aep")
+        path = self.build(data, "exr_workingSpace_RGBA.aep", workfile="sh010_comp_v007.aep")
         self.assertEqual(path, os.path.normpath(
-            ROOT + "/ABC_project/shots/sq010/sh010/_work/aftereffects/renders/comp/v007/MainComp/exr/MainComp_v007.[####].exr"))
+            ROOT + "/ABC_project/shots/sq010/sh010/_work/aftereffects/renders/comp/MainComp/exr/MainComp.[####].exr"))
         # the work file comment keeps renders of different work files apart
         path = self.build(data, "mov_x.aep", workfile="sh010_comp_v007_cleanup.aep")
-        self.assertIn(os.path.normpath("/renders/comp_cleanup/v007/mov/comp_cleanup_v007.mov"), path)
+        self.assertIn(os.path.normpath("/renders/comp_cleanup/MainComp/mov/MainComp.mov"), path)
         # task names with an underscore (comp_wip) stay whole
         path = self.build(context("/shots/sq010/sh010", "Shot", task="comp_wip"), "mov_x.aep",
                           workfile="sh010_comp_wip_v012.aep")
-        self.assertIn(os.path.normpath("/renders/comp_wip/v012/"), path)
+        self.assertIn(os.path.normpath("/renders/comp_wip/MainComp/"), path)
 
     def test_a_name_group_in_the_pattern_still_wins(self):
         self.templates["workfile_regex"] = "^(?P<prefix>.*)_(?P<name>.*)_v(?P<version>\\d{3})"
         path = self.build(context("/sq/sh010", "Shot", task="ignored"), "mov_x.aep", workfile="sh010_cleanup_v003.aep")
-        self.assertIn(os.path.normpath("/renders/cleanup/v003/"), path)
+        self.assertIn(os.path.normpath("/renders/cleanup/MainComp/"), path)
 
     def test_no_task_and_no_name_is_reported(self):
         data = context("/sq/sh010", "Shot")

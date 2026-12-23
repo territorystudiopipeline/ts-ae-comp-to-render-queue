@@ -30,10 +30,3 @@ rez_install_files(
     ${preset_files}
     DESTINATION .
 )
-
-# AYON plug-ins are loaded from source by pyblish / AYON, so they're installed as plain files
-file(GLOB_RECURSE ayon_plugin_files "ayon_plugins/*.py")
-rez_install_files(
-    ${ayon_plugin_files}
-    DESTINATION .
-)

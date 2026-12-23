@@ -88,8 +88,7 @@ def test_cmake_installs_every_data_file_type():
     present = {os.path.splitext(name)[1][1:] for _, _, files in os.walk(SRC) for name in files
                if not name.endswith((".py", ".pyc"))}
     assert present <= installed, present - installed
-    for pattern in ('"presets/*.aep"', '"ayon_plugins/*.py"'):
-        assert pattern in cmake
+    assert '"presets/*.aep"' in cmake
 
 
 def test_package_py_matches_the_layout():

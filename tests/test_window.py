@@ -108,7 +108,7 @@ def test_apply(window):
     item = window.session.item(window.row_locator(titles))
     assert item["status"] == base.QUEUED
     assert item["outputModules"][0]["name"] == "prores 422"
-    assert item["outputModules"][0]["path"].endswith(os.path.join("sq010_titles", "mov", "sq010_titles_v003.mov"))
+    assert item["outputModules"][0]["path"].endswith(os.path.join("sq010_titles", "mov", "sq010_titles.mov"))
     assert os.path.isdir(os.path.dirname(item["outputModules"][0]["path"]))
 
 

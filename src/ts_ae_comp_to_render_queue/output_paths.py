@@ -9,12 +9,18 @@ entity type (``@shot_aftereffects_render_root`` and so on). Here that becomes:
   (first match wins, an empty ``folder_types`` list matches every type).
 - ``project_render_root``: the render root when the context has no folder (Toolkit's project
   environment, the ``artists/{User}`` area).
-- six path templates that use ``{render_root}``.
+- three path templates that use ``{render_root}``: movies, image sequences and the render scene
+  (the project copy the render is made from).
 
 Templates are Python format strings filled with AYON template data (``{root[work]}``,
 ``{project[name]}``, ``{folder[path]}``, ``{user[name]}`` ...) plus ``name``, ``version``, ``ext``,
-``ae_comp_name`` and ``frame``. ``version`` comes from the work file name; ``name`` is the task
-name plus the work file's comment (see work_name).
+``ae_comp_name`` and ``frame``. ``name`` is the task name plus the work file's comment (see
+work_name).
+
+Output files are always named after the comp, and carry no version: CookBook reads the comp name
+from the file name, and each product gets the next AYON version when it's published
+(``follow_workfile_version`` is off in the studio settings). ``version`` (the work file's) is
+still filled in, for site overrides that want it.
 
 Plain Python: the AYON template data comes from integrations/ayon/context.py.
 """
@@ -27,16 +33,12 @@ class OutputPathError(Exception):
     """An output path can't be built (unexpected work file name, missing template key ...)."""
 
 
-# (is movie, use comp name, render scene) -> template setting
+# (is movie, render scene) -> template setting
 TEMPLATE_KEYS = {
-    (True, True, True): "comp_render_scene",
-    (True, True, False): "mov_render_comp",
-    (True, False, True): "render_scene",
-    (True, False, False): "mov_render",
-    (False, True, True): "comp_render_scene",
-    (False, True, False): "seq_render_comp",
-    (False, False, True): "render_scene",
-    (False, False, False): "seq_render",
+    (True, True): "render_scene",
+    (True, False): "mov_render",
+    (False, True): "render_scene",
+    (False, False): "seq_render",
 }
 
 
@@ -50,9 +52,9 @@ def is_movie_preset(preset_path, movie_formats):
     return any(file_name.startswith(fmt) for fmt in movie_formats)
 
 
-def template_key(preset_path, movie_formats, use_comp_name, render_scene):
-    """Which of the six path templates applies."""
-    return TEMPLATE_KEYS[(is_movie_preset(preset_path, movie_formats), bool(use_comp_name), bool(render_scene))]
+def template_key(preset_path, movie_formats, render_scene):
+    """Which of the three path templates applies."""
+    return TEMPLATE_KEYS[(is_movie_preset(preset_path, movie_formats), bool(render_scene))]
 
 
 def parse_workfile_name(file_name, regex):
@@ -114,7 +116,7 @@ def render_root(templates, template_data):
 
 
 def build_output_path(templates, template_data, preset_path, movie_formats, workfile_name,
-                      comp_name, use_comp_name, render_scene):
+                      comp_name, render_scene):
     """
     The render output path (or render scene ``.aep`` path) for one render queue item.
 
@@ -123,10 +125,10 @@ def build_output_path(templates, template_data, preset_path, movie_formats, work
     :param str preset_path: The output module preset ``.aep``; its file name gives the extension.
     :param list movie_formats: ``render_preset_movie_formats``; other presets render image sequences.
     :param str workfile_name: The After Effects project file name.
-    :param str comp_name: The comp's name, used when ``use_comp_name`` is set.
+    :param str comp_name: The comp's name: the output files are named after it.
     :param bool render_scene: Return the render scene ``.aep`` path instead of the output path.
     """
-    key = template_key(preset_path, movie_formats, use_comp_name, render_scene)
+    key = template_key(preset_path, movie_formats, render_scene)
     parsed = parse_workfile_name(workfile_name, templates["workfile_regex"])
     name, version = work_name(parsed, template_data), parsed["version"]
 
