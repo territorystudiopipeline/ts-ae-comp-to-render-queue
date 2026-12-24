@@ -119,7 +119,7 @@ def test_bad_rows_show_why_and_are_left_out(window):
     table.cellWidget(shot, 2).setText("2000 - 2100")
     window.apply_to_render_queue_items()
     assert window.row_status(shot) == "error"
-    assert table.item(shot, 6).checkState() == QtCore.Qt.Unchecked
+    assert table.item(shot, window.COL_INCLUDE).checkState() == QtCore.Qt.Unchecked
 
 
 def test_remove(window):
@@ -131,7 +131,7 @@ def test_remove(window):
 def test_local_render_is_followed_to_the_end(window):
     table = window.ui.compTableWidget
     for comp in ("sq010_titles", "sq010_sh020_comp"):
-        table.item(row_of(window, comp), 6).setCheckState(QtCore.Qt.Unchecked)
+        table.item(row_of(window, comp), window.COL_INCLUDE).setCheckState(QtCore.Qt.Unchecked)
     window.render_current_queue_items()
     monitor = window._render_monitor
     assert monitor is not None
@@ -139,7 +139,7 @@ def test_local_render_is_followed_to_the_end(window):
     assert host.state["rendering"] is True
     assert window.session._script_transport.runs == ["generate_manifest_for_all_comps.jsx"]
     scene = window.session.path_for(window.session.item({"index": 1, "compId": 101}),
-                                    window.presets["EXR"], True, True)
+                                    window.presets["EXR"], True)
     assert os.path.isfile(scene)   # the render scene copy
 
     shot = row_of(window, "sq010_sh010_comp")
@@ -161,7 +161,7 @@ def test_deadline_submission_links_the_job(window, monkeypatch):
                         lambda connection, job, plugin, log=None: submitted.append(job["Name"]) or "65aa00bb11cc22dd33ee44ff")
     table = window.ui.compTableWidget
     for comp in ("sq010_titles", "sq010_sh020_comp"):
-        table.item(row_of(window, comp), 6).setCheckState(QtCore.Qt.Unchecked)
+        table.item(row_of(window, comp), window.COL_INCLUDE).setCheckState(QtCore.Qt.Unchecked)
     window.apply_and_submit()
     assert wait_until(lambda: window._submit_thread is None)
     assert submitted == ["ABC - sq010_comp_v003.aep - sq010_sh010_comp - EXR"]

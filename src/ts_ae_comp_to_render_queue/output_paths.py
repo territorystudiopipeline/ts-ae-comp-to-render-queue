@@ -17,8 +17,8 @@ Templates are Python format strings filled with AYON template data (``{root[work
 ``ae_comp_name`` and ``frame``. ``name`` is the task name plus the work file's comment (see
 work_name).
 
-Output files are always named after the comp, and carry no version: CookBook reads the comp name
-from the file name, and each product gets the next AYON version when it's published
+Output files are always named after the comp, and carry no version: the publish file gives
+CookBook the comp name, and each product gets the next AYON version when it's published
 (``follow_workfile_version`` is off in the studio settings). ``version`` (the work file's) is
 still filled in, for site overrides that want it.
 

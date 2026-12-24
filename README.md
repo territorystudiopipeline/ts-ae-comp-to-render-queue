@@ -147,8 +147,8 @@ the work file's context, next to the AYON work files:
 | `{frame}` | `sequence_frame_token` | `[####]` (After Effects' sequence token) |
 
 Output paths carry **no version**. The version is added when CookBook publishes: each product
-takes the next AYON version (`follow_workfile_version` is off in the studio settings). CookBook reads
-the comp name from the output file name. The work file name must still have a version
+takes the next AYON version (`follow_workfile_version` is off in the studio settings). The publish
+file gives CookBook the comp name, with everything else its recipe and templates need. The work file name must still have a version
 (`workfile_regex`), and its comment keeps renders of different work files apart.
 
 For a shot comp `MainComp` in `/shots/sq010/sh010`, work file `sh010_comp_v007.aep` and the EXR

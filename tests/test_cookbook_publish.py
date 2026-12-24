@@ -35,10 +35,10 @@ def test_publish_file_sits_next_to_the_render_scene():
         "/r/MainComp/exr/aep/MainComp.publish.json"
 
 
-def test_publish_data_has_no_comp_name(tmp_path):
+def test_publish_data_holds_the_comp_name(tmp_path):
     data = publish_service.publish_data(spec(variant="titles"), "ABC", ["/r/x.[####].exr", None], (1001, 1050),
                                         "/r/aep/x.aep", "/w/sq010_comp_v003.aep", author="jdoe")
-    assert data == {"version": 1, "project": "ABC", "folderPath": "/shots/sq010/sq010_sh010", "task": "comp",
+    assert data == {"version": 1, "project": "ABC", "compName": "sq010_sh010_comp", "folderPath": "/shots/sq010/sq010_sh010", "task": "comp",
                     "productType": "graphics", "variant": "titles", "review": True,
                     "outputs": ["/r/x.[####].exr"], "frameStart": 1001, "frameEnd": 1050,
                     "renderScene": "/r/aep/x.aep", "workfile": "/w/sq010_comp_v003.aep", "author": "jdoe"}

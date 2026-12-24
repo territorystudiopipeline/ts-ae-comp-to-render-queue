@@ -113,7 +113,9 @@ def publish_file_path(render_scene_path):
 def publish_data(spec, project_name, outputs, frame_range, render_scene_path, workfile_path, author=None):
     """What CookBook needs to publish one item's render.
 
-    The comp name isn't included: CookBook reads it from the output file names.
+    It holds every value CookBook's recipe and wolfkrow's templates need, so CookBook doesn't
+    read any of them from the file names. ``compName`` fills ``{ae_comp_name}`` and
+    ``{Composition}``.
 
     Args:
         spec (dict): The item's spec (publish_spec).
@@ -132,6 +134,7 @@ def publish_data(spec, project_name, outputs, frame_range, render_scene_path, wo
     return {
         "version": PUBLISH_FILE_VERSION,
         "project": project_name,
+        "compName": spec["compName"],
         "folderPath": spec["folderPath"],
         "task": spec.get("task"),
         "productType": spec["productType"],
