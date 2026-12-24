@@ -5,7 +5,7 @@ per row.
 A row (plain data from the window)::
 
     {"key": row key, "item": locator, "include": bool, "preset": preset name,
-     "frame_mode": frame_ranges mode, "frame_text": str, "use_comp_name": bool}
+     "frame_mode": frame_ranges mode, "frame_text": str}
 
 For each included row the batch:
 1. queues the item again if it was left out (UNQUEUED);
@@ -62,7 +62,7 @@ def plan_apply(snapshot, rows, presets, path_for):
     :param snapshot: host snapshot (the items the rows point at).
     :param rows: the table rows (see module docstring); excluded rows are ignored.
     :param presets: {preset name: preset .aep path}.
-    :param path_for: ``path_for(item, preset_path, use_comp_name, render_scene)`` -> output path;
+    :param path_for: ``path_for(item, preset_path, render_scene)`` -> output path;
         raises OutputPathError.
     """
     plan = ApplyPlan()
@@ -82,7 +82,7 @@ def plan_apply(snapshot, rows, presets, path_for):
             if not preset_path:
                 raise ValueError("Pick a render format")
             time_span = frame_ranges.time_span_request(row["frame_mode"], row.get("frame_text"), item["comp"])
-            output = path_for(item, preset_path, bool(row.get("use_comp_name")), False)
+            output = path_for(item, preset_path, False)
             if row["frame_mode"] == frame_ranges.SINGLE:
                 output = single_frame_path(output)
         except (ValueError, OutputPathError) as error:
@@ -97,7 +97,7 @@ def plan_apply(snapshot, rows, presets, path_for):
     for keys in by_output.values():
         if len(keys) > 1:
             for key in keys:
-                plan.errors[key] = ("Writes to the same file as %d other row(s); tick Use Comp Name"
+                plan.errors[key] = ("Writes to the same file as %d other row(s); the comps need different names"
                                     % (len(keys) - 1))
 
     for row, item, preset_path, time_span, output in staged:
