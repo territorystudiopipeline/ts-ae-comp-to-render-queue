@@ -282,3 +282,18 @@ def test_context_picker(app):
     assert picker.selected() == ("/assets/master/heroA_master", "comp")
     assert picker.ok_button.isEnabled()
     picker.deleteLater()
+
+
+def test_deadline_submission_with_publish_sends_a_publish_job(window, monkeypatch):
+    submitted = []
+    monkeypatch.setattr(deadline_submit, "submit_job",
+                        lambda connection, job, plugin, log=None: submitted.append(job["Name"]) or "job%d" % len(submitted))
+    table = window.ui.compTableWidget
+    for comp in ("sq010_titles", "sq010_sh020_comp"):
+        table.item(row_of(window, comp), window.COL_INCLUDE).setCheckState(QtCore.Qt.Unchecked)
+    shot = row_of(window, "sq010_sh010_comp")
+    table.item(shot, window.COL_PUBLISH).setCheckState(QtCore.Qt.Checked)
+    table.cellWidget(shot, window.COL_TASK).setCurrentText("comp")
+    window.apply_and_submit()
+    assert wait_until(lambda: window._submit_thread is None)
+    assert len(submitted) == 2, (submitted, window.ui.hintLabel.text())

@@ -319,11 +319,14 @@ class Session(object):
                     pool_default=self.context.render_pool or "none",
                     movie_formats=defaults.get("movie_formats") or [])
                 publish = None
+                self.log.info("'%s': Publish ticked: %s, publishing available: %s", item["comp"]["name"],
+                              row.get("publish"), self.publisher is not None)
                 if self.publishes(row):
                     # The render job and its publish job (and CookBook's own jobs) share a batch
                     job_attrs.setdefault("BatchName", job_attrs["Name"])
                     publish = self.publish_for(item, row, scene, snapshot, job_attrs["Name"],
                                                job_attrs["BatchName"], job_attrs.get("UserName"))
+                    self.log.info("'%s': publish file %s", item["comp"]["name"], publish["file"])
             except (ValueError, output_paths.OutputPathError, SessionError) as error:
                 errors[row["key"]] = str(error)
                 continue
@@ -351,7 +354,9 @@ class Session(object):
             lambda job_attrs, plugin_attrs: deadline_submit.submit_job(
                 self.deadline_connection(), job_attrs, plugin_attrs, log=log),
             progress=progress, log=log)
-        if job.get("publish"):
+        if not job.get("publish"):
+            log.info("'%s': no publish job (Publish not ticked)", job["comp_name"])
+        else:
             if progress:
                 progress("Submitting the publish…")
             try:
