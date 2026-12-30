@@ -282,3 +282,35 @@ def test_context_picker(app):
     assert picker.selected() == ("/assets/master/heroA_master", "comp")
     assert picker.ok_button.isEnabled()
     picker.deleteLater()
+
+
+def click_box(table, row, column):
+    """Toggle a check box the way a click does: through the column's delegate."""
+    delegate = table.itemDelegateForColumn(column)
+    return delegate.toggle(table.model(), table.model().index(row, column))
+
+
+def test_clicking_a_box_is_read_back(window):
+    table = window.ui.compTableWidget
+    shot = row_of(window, "sq010_sh010_comp")
+    table.item(shot, window.COL_PUBLISH).setCheckState(QtCore.Qt.Unchecked)
+    assert click_box(table, shot, window.COL_PUBLISH)
+    assert window.row_publish_settings(shot)["publish"] is True
+    assert click_box(table, shot, window.COL_INCLUDE)
+    assert window.row_settings(shot)["include"] is False
+
+
+def test_submit_after_clicking_publish_sends_a_publish_job(window, monkeypatch):
+    submitted = []
+    monkeypatch.setattr(deadline_submit, "submit_job",
+                        lambda connection, job, plugin, log=None: submitted.append(job["Name"]) or "job%d" % len(submitted))
+    table = window.ui.compTableWidget
+    for comp in ("sq010_titles", "sq010_sh020_comp"):
+        click_box(table, row_of(window, comp), window.COL_INCLUDE)
+    shot = row_of(window, "sq010_sh010_comp")
+    table.item(shot, window.COL_PUBLISH).setCheckState(QtCore.Qt.Unchecked)
+    table.cellWidget(shot, window.COL_TASK).setCurrentText("comp")
+    click_box(table, shot, window.COL_PUBLISH)
+    window.apply_and_submit()
+    assert wait_until(lambda: window._submit_thread is None)
+    assert len(submitted) == 2, (submitted, window.ui.hintLabel.text())

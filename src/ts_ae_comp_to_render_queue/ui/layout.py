@@ -70,7 +70,10 @@ class CenteredCheckBoxDelegate(QtWidgets.QStyledItemDelegate):
         if not (flags & QtCore.Qt.ItemIsUserCheckable) or not (flags & QtCore.Qt.ItemIsEnabled):
             return False
         checked = _enum_value(index.data(QtCore.Qt.CheckStateRole)) == _enum_value(QtCore.Qt.Checked)
-        return model.setData(index, QtCore.Qt.Unchecked if checked else QtCore.Qt.Checked, QtCore.Qt.CheckStateRole)
+        # Store a plain int: PySide6 stores an enum passed to setData as a Python object, which
+        # QTableWidgetItem.checkState() reads as Unchecked, although the box is drawn ticked.
+        state = QtCore.Qt.Unchecked if checked else QtCore.Qt.Checked
+        return model.setData(index, _enum_value(state), QtCore.Qt.CheckStateRole)
 
     def paint(self, painter, option, index):
         style = self._style(option)
