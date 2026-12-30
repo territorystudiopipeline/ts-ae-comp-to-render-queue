@@ -16,7 +16,8 @@ description = \
 # rez would come first on PYTHONPATH (see docs/AYON_REZ_PLAN.md, risk R3).
 requires = [
     "~QtPy",
-    "~ts_qt_utils",      # the studio look (StyleLoader, InfoTag) when available
+    "~ts_qt_utils",      # the studio look (StyleLoader, InfoTag) and the log panel when available
+    "~ts_logger",        # the log panel and log file
     # cookbook-publish runs on the farm with this session's environment, so the After Effects
     # resolve needs CookBook; the window also names products with it, and the Deadline Web
     # Service login comes from it. Weak, so the tool still renders locally without it.

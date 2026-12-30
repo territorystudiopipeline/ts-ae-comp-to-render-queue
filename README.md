@@ -212,6 +212,18 @@ The window uses the studio `ts_qt_utils` package: `StyleLoader` (dark theme) plu
 `ts_qt_utils` is missing, or QtPy resolves to a different Qt binding than the one already loaded
 (mixing bindings crashes Qt), the window logs a warning and falls back to plain status labels.
 
+## Log panel (ts_logger)
+
+The **Log** panel under the Deadline settings shows the tool's messages (INFO and above) with
+`ts_qt_utils`' `LoggerWidget`, and opens by itself on a warning or error. Right-click it to copy
+the messages; double-click one for its details (tracebacks). The messages also go to a log file,
+`X:/__pipeline/logging/<user>/ts_ae_comp_to_render_queue/`, named in the panel's first line. If that
+folder can't be written, there's no file and the panel still works.
+
+`logs.py` sets up `ts_logger` once per process. Without `ts_logger` or `ts_qt_utils` there's no
+panel, and the tool logs through the host's handlers as before. `ts_logger` sets the root logger
+to DEBUG; `logs.py` puts the host's level back.
+
 ## Table and local renders
 
 - The table lists every render queue item, in queue order. Queued, needs-output and unqueued
