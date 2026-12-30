@@ -39,6 +39,7 @@
     "deadline_ca_cert": "$PROJECTS_ROOT/__pipeline/configs/dev_tools/deadline_web_service.ca",
     "deadline_verify_tls": true,
     "qsettings_ignore_list": ["pool"],
+    "log_to_file": false,
 
     "publish": {
         "default_active": false,

@@ -4,6 +4,9 @@ ts_logger's LoggerManager registers the folder of the module that creates it as 
 module sits at the package root: every module of the tool then logs to the app's handlers. The
 window's LoggerWidget (ts_qt_utils) finds the manager and adds its own handler.
 
+There's no log file unless the ``log_to_file`` setting is on. Then ts_logger writes one under the
+studio's logging folder (``X:/__pipeline/logging/<user>/ts_ae_comp_to_render_queue/``).
+
 ts_logger is optional: without it the tool logs as before, through the host's handlers.
 """
 import logging
@@ -15,15 +18,19 @@ APP_NAME = "ts_ae_comp_to_render_queue"
 _MANAGER = None  # None: not tried yet; False: ts_logger isn't available
 
 
-def initialize():
+def initialize(to_file=False):
     """Set up the tool's ts_logger manager, once per process.
+
+    Args:
+        to_file (bool): Also write a log file (the ``log_to_file`` setting). Only the first
+            call's value counts.
 
     Returns:
         ts_logger.LoggerManager: The manager, or None if ts_logger isn't available.
     """
     global _MANAGER
     if _MANAGER is None:
-        _MANAGER = _create_manager() or False
+        _MANAGER = _create_manager(to_file) or False
     return _MANAGER or None
 
 
@@ -38,8 +45,12 @@ def log_file():
     return getattr(handler, "baseFilename", None)
 
 
-def _create_manager():
-    """Create the manager, with a log file under the studio's logging folder when it's writable.
+def _create_manager(to_file):
+    """Create the manager, with a log file under the studio's logging folder if asked for and it's
+    writable.
+
+    Args:
+        to_file (bool): Write a log file.
 
     Returns:
         ts_logger.LoggerManager: The manager, or None if ts_logger can't be used.
@@ -55,17 +66,19 @@ def _create_manager():
     root = logging.getLogger()
     root_level = root.level
     try:
-        try:
-            manager = ts_logger.initialize_logger_manager(APP_NAME, print_handler=False)
-        except Exception as error:
-            # e.g. the logging folder on the project share can't be written. NOTE: the manager
-            # that failed still unregisters this app's name from ts_logger's registry when it's
-            # garbage collected (LoggerManager.__del__), so get_logger_manager() can't find the
-            # one made below: the window connects its log panel to it directly.
-            logger.warning("No log file (%s); logging to the window only.", error)
-            # A dir_path, even empty, stops ts_logger working out the logging folder again.
-            manager = ts_logger.initialize_logger_manager(APP_NAME, dir_path="", print_handler=False,
-                                                          file_handler=False)
+        if not to_file:
+            manager = _window_only_manager(ts_logger)
+        else:
+            try:
+                manager = ts_logger.initialize_logger_manager(APP_NAME, print_handler=False)
+            except Exception as error:
+                # e.g. the logging folder on the project share can't be written. NOTE: the
+                # manager that failed still unregisters this app's name from ts_logger's registry
+                # when it's garbage collected (LoggerManager.__del__, fixed in ts_logger PR #4), so
+                # get_logger_manager() can't find the one made below: the window connects its log
+                # panel to it directly.
+                logger.warning("No log file (%s); logging to the window only.", error)
+                manager = _window_only_manager(ts_logger)
     except Exception as error:
         logger.warning("ts_logger couldn't be set up, so there's no log panel: %s", error)
         return None
@@ -78,3 +91,16 @@ def _create_manager():
     if package_logger.getEffectiveLevel() > logging.INFO:
         package_logger.setLevel(logging.INFO)
     return manager
+
+
+def _window_only_manager(ts_logger):
+    """A manager without a log file or printing, so only the window's handler shows messages.
+
+    Args:
+        ts_logger (module): The ts_logger package.
+
+    Returns:
+        ts_logger.LoggerManager: The manager.
+    """
+    # A dir_path, even empty, stops ts_logger working out the logging folder (with ts_path_utils).
+    return ts_logger.initialize_logger_manager(APP_NAME, dir_path="", print_handler=False, file_handler=False)

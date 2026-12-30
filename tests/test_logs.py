@@ -44,9 +44,16 @@ def fake_ts_logger(monkeypatch):
     logging.getLogger("ts_ae_comp_to_render_queue").setLevel(logging.NOTSET)
 
 
-def test_sets_up_once_with_a_log_file_and_no_printing(fake_ts_logger):
+def test_no_log_file_by_default(fake_ts_logger):
     manager = logs.initialize()
     assert logs.initialize() is manager
+    assert fake_ts_logger.calls == [{"name": "ts_ae_comp_to_render_queue", "dir_path": "",
+                                     "print_handler": False, "file_handler": False}]
+    assert logs.log_file() is None
+
+
+def test_log_file_when_asked_for(fake_ts_logger):
+    logs.initialize(to_file=True)
     assert fake_ts_logger.calls == [{"name": "ts_ae_comp_to_render_queue", "dir_path": None,
                                      "print_handler": False, "file_handler": True}]
     assert logs.log_file() == "X:/logs/rq.log"
@@ -60,7 +67,7 @@ def test_leaves_the_host_root_level_alone(fake_ts_logger):
 
 def test_without_a_writable_log_folder_it_logs_to_the_window_only(fake_ts_logger):
     fake_ts_logger.fail_file = True
-    assert logs.initialize() is not None
+    assert logs.initialize(to_file=True) is not None
     assert fake_ts_logger.calls[-1] == {"name": "ts_ae_comp_to_render_queue", "dir_path": "",
                                         "print_handler": False, "file_handler": False}
     assert logs.log_file() is None

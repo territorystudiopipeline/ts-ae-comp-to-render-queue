@@ -273,7 +273,7 @@ class AppDialog(QtWidgets.QWidget):
             Returns:
                 LoggerWidget: The panel, or None without ts_logger or ts_qt_utils.
         """
-        manager = logs.initialize()
+        manager = logs.initialize(to_file=bool(self.session.settings.get("log_to_file", False)))
         if manager is None:
             return None
         try:
