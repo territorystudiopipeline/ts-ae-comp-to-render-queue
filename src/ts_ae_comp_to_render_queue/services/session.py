@@ -10,6 +10,7 @@ The pipeline context is any object with:
     ``project_label``    the project name used in Deadline job names
     ``render_pool``      the project's default Deadline pool, or None
 """
+import getpass
 import logging
 import os
 
@@ -17,11 +18,13 @@ from .. import output_paths
 from ..host import base
 from ..host.aftereffects import afterfx
 from ..host.aftereffects.transports import AfterFXComTransport
+from . import frame_ranges
 from . import naming
 from . import planner
 from . import publish as publish_service
 from .deadline import connection as deadline_connection
 from .deadline import jobs as deadline_jobs
+from .deadline import publish_job as deadline_publish
 from .deadline import submit as deadline_submit
 from .render_follower import RenderFollower
 
@@ -30,6 +33,8 @@ logger = logging.getLogger(__name__)
 PROJECT_MANIFEST_JSX = os.path.join(afterfx.JSX_DIR, "generate_manifest_for_all_comps.jsx")
 COMP_MANIFEST_JSX = os.path.join(afterfx.JSX_DIR, "generate_manifest_from_comps.jsx")
 REMOVABLE_FINISHED = (base.DONE, base.USER_STOPPED)
+# Last known Deadline states of render jobs that may still write their output files
+BUSY_JOB_STATES = (deadline_jobs.QUEUED, deadline_jobs.RENDERING, deadline_jobs.UNKNOWN)
 
 
 class SessionError(Exception):
@@ -53,7 +58,8 @@ class Session(object):
         self.host = host
         self.settings = settings
         self.context = context
-        # Publishing through AYON (integrations/ayon/publish.AyonPublisher), or None without AYON
+        # Publish settings and AYON lookups (integrations/ayon/publish.AyonPublisher), or None
+        # without AYON. Publishing itself is a cookbook-publish job on Deadline.
         self.publisher = publisher
         self.log = log or logger
         self._script_transport = script_transport
@@ -78,13 +84,13 @@ class Session(object):
             self._template_data = self.context.template_data()
         return self._template_data
 
-    def path_for(self, item, preset_path, use_comp_name, render_scene=False):
+    def path_for(self, item, preset_path, render_scene=False):
         """The output path (or render scene path) for a snapshot item."""
         return output_paths.build_output_path(
             self.settings.get("output_templates"), self.template_data(), preset_path,
             self.settings.get("render_preset_movie_formats") or [],
             (self.snapshot or {}).get("project", {}).get("name"),
-            item["comp"]["name"], use_comp_name, render_scene)
+            item["comp"]["name"], render_scene)
 
     def check_project(self):
         """Raise SessionError unless there's a saved project with something in the queue."""
@@ -105,8 +111,8 @@ class Session(object):
     def add_selected_comps(self):
         """
         Add the comps selected in After Effects' Project panel. A comp that already has an item that
-        can still be changed is skipped (one item per comp: AYON's publishing relies on it, and
-        reopening the window shouldn't pile up copies); one submitted to Deadline doesn't count.
+        can still be changed is skipped (one item per comp: its publish settings are kept per comp,
+        and reopening the window shouldn't pile up copies); one submitted to Deadline doesn't count.
         Returns how many were added.
         """
         snapshot = self.refresh()
@@ -139,7 +145,7 @@ class Session(object):
         return self.execute(ops, "Include in render" if include else "Leave out of render")
 
     def remove(self, locators):
-        """Remove items from the render queue, and the AYON instances of comps left with none."""
+        """Remove items from the render queue, and the publish settings of comps left with none."""
         comp_ids = set(loc["compId"] for loc in locators)
         ops = [base.op(base.OP_REMOVE, "remove:%d" % i, item=loc) for i, loc in enumerate(locators)]
         results = self.execute(ops, "Remove from the render queue")
@@ -238,13 +244,18 @@ class Session(object):
                 preset_path = self.presets().get(row.get("preset"))
                 if not preset_path:
                     raise ValueError("Pick a render format")
-                scene = self.path_for(item, preset_path, bool(row.get("use_comp_name")), True)
-            except (ValueError, output_paths.OutputPathError) as error:
+                scene = self.path_for(item, preset_path, True)
+                self.check_outputs_free(item, snapshot)
+                job_name = "%s - %s - %s" % (self.context.project_label, snapshot["project"].get("name") or "",
+                                             item["comp"]["name"])
+                publish = self.publish_for(item, row, scene, snapshot, job_name, job_name, getpass.getuser())
+            except (ValueError, output_paths.OutputPathError, SessionError) as error:
                 errors[row["key"]] = str(error)
                 continue
             jobs.append({"key": row["key"], "item": base.locator(item), "comp_name": item["comp"]["name"],
                          "project_path": snapshot["project"]["path"], "render_scene_path": scene,
-                         "manifest_args": self.manifest_args(item, scene, comp_manifest=False)})
+                         "manifest_args": self.manifest_args(item, scene, comp_manifest=False),
+                         "publish": publish})
         if leave_out:
             self.set_included(leave_out, False)
         return jobs, errors
@@ -300,19 +311,26 @@ class Session(object):
                 preset_path = self.presets().get(row.get("preset"))
                 if not preset_path:
                     raise deadline_submit.SubmitCheckError("Pick a render format")
-                scene = self.path_for(item, preset_path, bool(row.get("use_comp_name")), True)
+                scene = self.path_for(item, preset_path, True)
+                self.check_outputs_free(item, snapshot)
                 job_attrs, plugin_attrs = deadline_submit.build_job(
                     item, snapshot["project"], deadline_settings, defaults, scene,
                     project_label=self.context.project_label,
                     pool_default=self.context.render_pool or "none",
                     movie_formats=defaults.get("movie_formats") or [])
-            except (ValueError, output_paths.OutputPathError) as error:
+                publish = None
+                if self.publishes(row):
+                    # The render job and its publish job (and CookBook's own jobs) share a batch
+                    job_attrs.setdefault("BatchName", job_attrs["Name"])
+                    publish = self.publish_for(item, row, scene, snapshot, job_attrs["Name"],
+                                               job_attrs["BatchName"], job_attrs.get("UserName"))
+            except (ValueError, output_paths.OutputPathError, SessionError) as error:
                 errors[row["key"]] = str(error)
                 continue
             jobs.append({"key": row["key"], "item": base.locator(item), "comp_name": item["comp"]["name"],
                          "project_path": snapshot["project"]["path"], "render_scene_path": scene,
                          "manifest_args": self.manifest_args(item, scene, comp_manifest=True),
-                         "job_attrs": job_attrs, "plugin_attrs": plugin_attrs})
+                         "job_attrs": job_attrs, "plugin_attrs": plugin_attrs, "publish": publish})
         return jobs, errors
 
     def deadline_connection(self):
@@ -320,13 +338,94 @@ class Session(object):
         return deadline_connection.connection_settings(self.settings)
 
     def run_deadline_job(self, job, progress=None, log=None):
-        """Copy, manifests, submit for one job. Safe in a worker thread. Returns the job id."""
+        """
+        Copy, manifests, submit for one job, then its publish job when it publishes. Safe in a
+        worker thread. Returns the render job id.
+
+        A publish job that fails to submit doesn't undo the render: its error is left in
+        ``job["publish_error"]`` for the window to show.
+        """
         log = log or self.log
-        return deadline_submit.run_job(
+        job_id = deadline_submit.run_job(
             job, lambda args, scene: self.run_manifests(args, scene, log=log),
             lambda job_attrs, plugin_attrs: deadline_submit.submit_job(
                 self.deadline_connection(), job_attrs, plugin_attrs, log=log),
             progress=progress, log=log)
+        if job.get("publish"):
+            if progress:
+                progress("Submitting the publish…")
+            try:
+                job["publish_job_id"] = self.submit_publish(job["publish"], render_job_id=job_id, log=log)
+            except Exception as error:
+                log.error("Couldn't submit the publish job for '%s': %s", job["comp_name"], error)
+                job["publish_error"] = str(error)
+        return job_id
+
+    # ------------------------------------------------------------------ publishing with CookBook
+
+    def check_outputs_free(self, item, snapshot):
+        """
+        Raise SessionError when an unfinished Deadline job may still write this item's output
+        files. Output paths carry no version, so a new render of a comp writes over the last one.
+        """
+        outputs = set(os.path.normcase(m["path"]) for m in item["outputModules"] if m["path"])
+        for other in snapshot["items"]:
+            if other is item or other["index"] == item["index"]:
+                continue
+            tag = deadline_jobs.read_tag(other["comment"])
+            if not tag or tag[1] not in BUSY_JOB_STATES:
+                continue
+            if outputs & set(os.path.normcase(m["path"]) for m in other["outputModules"] if m["path"]):
+                raise SessionError("Deadline job %s is still rendering to the same files; wait for it "
+                                   "or remove it first" % tag[0])
+
+    def publishes(self, row):
+        """Whether a row is ticked to publish (and publishing is available)."""
+        return self.publisher is not None and bool(row.get("publish"))
+
+    def publish_for(self, item, row, render_scene_path, snapshot, render_job_name, batch_name, deadline_user):
+        """
+        What publishing one item needs once it's rendered, or None when the row doesn't publish:
+        ``{"file", "data", "render_job_name", "batch_name", "deadline_user"}``.
+        Raises SessionError when it can't publish (no folder or task).
+        """
+        if not self.publishes(row):
+            return None
+        context = self.publish_context(item, row)
+        if not context.folder_path:
+            raise SessionError("Pick where '%s' publishes to" % item["comp"]["name"])
+        if not context.task:
+            raise SessionError("Pick a task for '%s' to publish to" % item["comp"]["name"])
+        spec = publish_service.publish_spec(item, row, context, self.publisher.default_product_type(),
+                                            self.publisher.default_review())
+        outputs = [m["path"] for m in item["outputModules"] if m["path"]]
+        data = publish_service.publish_data(
+            spec, self.context.project_label, outputs, frame_ranges.item_frames(item), render_scene_path,
+            snapshot["project"]["path"], author=self.publisher.author())
+        return {"file": publish_service.publish_file_path(render_scene_path), "data": data,
+                "render_job_name": render_job_name, "batch_name": batch_name, "deadline_user": deadline_user}
+
+    def submit_publish(self, publish, render_job_id=None, log=None):
+        """
+        Write the publish file and submit its cookbook-publish job. Safe in a worker thread.
+
+        :param publish: from publish_for.
+        :param render_job_id: the render job to wait for; None after a local render.
+        :returns: the publish job id.
+        """
+        log = log or self.log
+        config = (self.settings.get("publish") or {}).get("cookbook") or {}
+        publish_service.write_publish_file(publish["file"], publish["data"])
+        arguments = deadline_publish.publish_arguments(
+            config, publish["data"]["project"], publish["file"], author=publish["data"].get("author"),
+            deadline_user=publish.get("deadline_user"), batch_name=publish.get("batch_name"))
+        job_attrs, plugin_attrs = deadline_publish.build_publish_job(
+            config, publish["render_job_name"], publish["data"]["project"], arguments,
+            render_job_id=render_job_id, batch_name=publish.get("batch_name"),
+            environment=deadline_publish.farm_environment())
+        if publish.get("deadline_user"):
+            job_attrs["UserName"] = publish["deadline_user"]
+        return deadline_submit.submit_job(self.deadline_connection(), job_attrs, plugin_attrs, log=log)
 
     def link_jobs(self, submitted):
         """
@@ -354,7 +453,7 @@ class Session(object):
                                    comment=deadline_jobs.write_tag(item["comment"], tag[0], job_states[tag[0]])))
         return self.execute(ops, "Update Deadline job states")
 
-    # ------------------------------------------------------------------ AYON publishing
+    # ------------------------------------------------------------------ publish settings (AYON)
 
     @property
     def can_publish(self):
@@ -392,7 +491,7 @@ class Session(object):
 
     def sync_publish(self, rows):
         """
-        Bring each row's AYON instance in line with the row (product type, variant, context,
+        Store each row's publish settings in the project (product type, variant, context,
         Publish tick, review). Returns ``{key: {"productName", "error", "context"}}``.
         """
         if self.publisher is None:
@@ -408,7 +507,7 @@ class Session(object):
                                        "error": "The render queue item is gone; refresh the table"}
                 continue
             contexts[row["key"]] = context = self.publish_context(item, row)
-            specs.append(publish_service.instance_spec(item, row, context, default_type, default_review))
+            specs.append(publish_service.publish_spec(item, row, context, default_type, default_review))
         for key, result in self.publisher.sync(specs).items():
             result = dict(result, context=contexts.get(key))
             if result["error"] is None and contexts.get(key) is not None and contexts[key].message:

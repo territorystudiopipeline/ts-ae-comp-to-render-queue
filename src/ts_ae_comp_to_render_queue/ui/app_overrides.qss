@@ -23,7 +23,7 @@ QPushButton#button { padding: 0px; min-width: 22px; }
 /* Window background (custom QWidget subclasses need WA_StyledBackground, set in apply_theme) */
 QWidget#renderQueueDialog { background: $BG; }
 
-/* Include / Use Comp Name are item checkboxes: match the QCheckBox look */
+/* Include / Publish are item checkboxes: match the QCheckBox look */
 QTableView::indicator {
     width: $CHECK_SZ; height: $CHECK_SZ;
     border: 1.5px solid $BORDER_SOFT;

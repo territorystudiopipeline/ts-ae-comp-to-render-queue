@@ -22,7 +22,7 @@ TEMPLATE_DATA = {
     "folder": {"name": "sq010", "type": "Sequence", "path": "/shots/sq010", "parents": ["shots"]},
     "hierarchy": "shots", "task": {"name": "comp", "type": "Comp"}, "app": "aftereffects",
 }
-RENDERS = os.path.normpath(ROOT + "/ABC/shots/sq010/_work/aftereffects/renders/comp/v003")
+RENDERS = os.path.normpath(ROOT + "/ABC/shots/sq010/_work/aftereffects/renders/comp")
 COMP_101 = {"id": 101, "name": "sq010_sh010_comp", "frameRate": 25, "frameDuration": 0.04, "duration": 4.0,
             "displayStartFrame": 1000, "displayStartTime": 40.0, "workAreaStart": 1.0,
             "workAreaDuration": 2.0, "width": 1920, "height": 1080}
@@ -90,7 +90,7 @@ def no_folders(monkeypatch):
 def row(session, comp_id, **fields):
     item = next(i for i in session.snapshot["items"] if i["compId"] == comp_id)
     data = {"key": "row%d" % comp_id, "item": base.locator(item), "include": True, "preset": "EXR",
-            "frame_mode": fr.WORK_AREA, "frame_text": "", "use_comp_name": True}
+            "frame_mode": fr.WORK_AREA, "frame_text": "", "publish": False}
     data.update(fields)
     return data
 
@@ -101,14 +101,14 @@ def test_apply(make_session, no_folders):
             row(session, 104), row(session, 102, include=False)]
     results = session.apply(rows)
     assert [(r.key, r.ok) for r in results] == [("row101", True), ("row103", True), ("row104", False)]
-    assert results[0].output == os.path.join(RENDERS, "sq010_sh010_comp", "exr", "sq010_sh010_comp_v003.[####].exr")
+    assert results[0].output == os.path.join(RENDERS, "sq010_sh010_comp", "exr", "sq010_sh010_comp.[####].exr")
     assert "done and can't be changed" in results[2].message
 
     items = dict((i["compId"], i) for i in session.snapshot["items"])
     assert items[101]["outputModules"][0] == {"index": 1, "name": "EXR", "path": results[0].output}
     assert items[103]["status"] == base.QUEUED   # had no output, now queued
     assert items[103]["outputModules"][0]["name"] == "prores 422"
-    assert items[103]["outputModules"][0]["path"].endswith(os.path.join("sq010_titles", "mov", "sq010_titles_v003.mov"))
+    assert items[103]["outputModules"][0]["path"].endswith(os.path.join("sq010_titles", "mov", "sq010_titles.mov"))
     assert items[103]["timeSpanSetting"] == base.TIME_SPAN_COMP
     assert items[102]["status"] == base.UNQUEUED  # left out of Apply
     assert {"EXR", "prores 422"} <= set(session.snapshot["templates"])
@@ -117,8 +117,10 @@ def test_apply(make_session, no_folders):
 
 def test_apply_refuses_rows_that_would_overwrite_each_other(make_session, no_folders):
     session = make_session()
-    session.execute([base.op(base.OP_ADD_COMP, compId=102)], "add")
-    results = session.apply([row(session, 101, use_comp_name=False), row(session, 102, use_comp_name=False)])
+    session.execute([base.op(base.OP_ADD_COMP, compId=101)], "add")   # the same comp queued twice
+    first, second = [i for i in session.snapshot["items"] if i["compId"] == 101][:2]
+    results = session.apply([dict(row(session, 101), key="a", item=base.locator(first)),
+                             dict(row(session, 101), key="b", item=base.locator(second))])
     assert [r.ok for r in results] == [False, False]
     assert "same file" in results[0].message
 
@@ -137,7 +139,7 @@ def test_apply_reports_bad_rows_and_carries_on(make_session, no_folders):
 def test_single_frame_writes_one_file(make_session, no_folders):
     session = make_session()
     result = session.apply([row(session, 101, frame_mode=fr.SINGLE, frame_text="1050")])[0]
-    assert result.ok and result.output.endswith("sq010_sh010_comp_v003.exr")
+    assert result.ok and result.output.endswith("sq010_sh010_comp.exr")
 
 
 def test_add_remove_requeue_and_clear(make_session):
@@ -194,7 +196,7 @@ def test_local_render(make_session, tmp_path, monkeypatch):
     session = make_session(saved_state(tmp_path))
     scripts = FakeScripts()
     session._script_transport = scripts
-    monkeypatch.setattr(session, "path_for", lambda item, preset, use_comp, scene: str(
+    monkeypatch.setattr(session, "path_for", lambda item, preset, scene: str(
         tmp_path / "renders" / ("%s.aep" % item["comp"]["name"] if scene else "x.[####].exr")))
 
     rows = [row(session, 101), row(session, 103), row(session, 102, include=False)]
@@ -271,7 +273,7 @@ def test_prepare_submit_and_link(make_session, tmp_path, monkeypatch):
     session = make_session(saved_state(tmp_path))
     session._script_transport = FakeScripts()
     # Apply isn't needed: the demo item 101 is queued with an output
-    monkeypatch.setattr(session, "path_for", lambda item, preset, use_comp, scene: str(tmp_path / "scene.aep"))
+    monkeypatch.setattr(session, "path_for", lambda item, preset, scene: str(tmp_path / "scene.aep"))
     jobs, errors = session.prepare_deadline([row(session, 101), row(session, 103)], DEADLINE_SETTINGS)
     assert [j["key"] for j in jobs] == ["row101"]
     assert "not queued" in errors["row103"]

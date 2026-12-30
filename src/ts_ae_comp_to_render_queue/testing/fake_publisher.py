@@ -2,7 +2,7 @@
 A stand-in for integrations/ayon/publish.AyonPublisher: the demo and tests, without AYON.
 
 Folders and tasks are a fixed list, product names follow the studio's profiles for the product
-types After Effects offers, and instances are kept in a dict.
+types After Effects offers, and the stored publish settings are kept in a dict.
 """
 from ..services import naming
 from ..services import publish as publish_service
@@ -31,7 +31,7 @@ class FakePublisher(object):
         self.workfile = workfile
         self.naming_settings = naming_settings
         self._product_types = list(product_types)
-        self.instances = {}   # comp id -> spec (with "productName")
+        self.instances = {}   # comp id -> stored spec (with "productName")
         self.syncs = 0
 
     def product_types(self):
@@ -42,6 +42,9 @@ class FakePublisher(object):
 
     def default_review(self):
         return True
+
+    def author(self):
+        return "jdoe"
 
     def workfile_context(self):
         return self.workfile

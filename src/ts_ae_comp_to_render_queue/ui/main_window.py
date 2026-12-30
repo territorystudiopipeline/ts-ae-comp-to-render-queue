@@ -42,10 +42,14 @@ class AppDialog(QtWidgets.QWidget):
     WORK_AREA_TEXT = frame_ranges.LABELS[frame_ranges.WORK_AREA]
     SINGLE_FRAME_TEXT = frame_ranges.LABELS[frame_ranges.SINGLE]
     MODES_BY_LABEL = dict((label, mode) for mode, label in frame_ranges.LABELS.items())
-    # Publishing columns (after Include)
-    COL_PUBLISH, COL_PRODUCT, COL_VARIANT, COL_CONTEXT, COL_TASK = 7, 8, 9, 10, 11
-    PUBLISH_COLUMNS = (7, 8, 9, 10, 11)
-    WIDGET_COLUMNS = (2, 3, 4, 8, 9, 10, 11)
+    # The Include check box, then the publishing columns
+    COL_INCLUDE = 5
+    # Saved column widths. Renamed when the columns change, so old widths aren't restored
+    # onto different columns (v2: Use Comp Name removed).
+    HEADER_STATE_KEY = "table_header_v2"
+    COL_PUBLISH, COL_PRODUCT, COL_VARIANT, COL_CONTEXT, COL_TASK = 6, 7, 8, 9, 10
+    PUBLISH_COLUMNS = (6, 7, 8, 9, 10)
+    WIDGET_COLUMNS = (2, 3, 4, 7, 8, 9, 10)
 
     def __init__(self, session, parent=None):
         """
@@ -71,9 +75,14 @@ class AppDialog(QtWidgets.QWidget):
 
         # Rows: row key -> the item's latest snapshot (see row_item / row_locator)
         self._items_by_key = {}
-        # Publishing: row key -> {"folder_path", "task", "source", "message"}; comp id -> instance values
+        # Publishing: row key -> {"folder_path", "task", "source", "message"}; comp id -> stored
+        # publish settings
         self._row_contexts = {}
         self._instance_state = {}
+        # Local renders to publish: row key -> session.publish_for(...), and the keys of those
+        # rendered, sent to Deadline when the render ends
+        self._local_publishes = {}
+        self._rendered_publishes = []
         self._folder_tasks = {}
 
         # Background work tracking (see is_busy / closeEvent)
@@ -193,7 +202,7 @@ class AppDialog(QtWidgets.QWidget):
             try:
                 self._instance_state = self.session.instance_state()
             except Exception as e:
-                logger.warning("Could not read the AYON publish instances: %s", e)
+                logger.warning("Could not read the stored publish settings: %s", e)
                 self._instance_state = {}
 
         try:
@@ -257,8 +266,7 @@ class AppDialog(QtWidgets.QWidget):
     def row_settings(self, row):
         """A row as plain data for the session (see services/planner.py)."""
         table = self.ui.compTableWidget
-        include = table.item(row, 6)
-        use_comp_name = table.item(row, 5)
+        include = table.item(row, self.COL_INCLUDE)
         frame_mode = table.cellWidget(row, 3)
         frame_text = table.cellWidget(row, 2)
         preset = table.cellWidget(row, 4)
@@ -269,7 +277,6 @@ class AppDialog(QtWidgets.QWidget):
             "preset": preset.currentText() if isinstance(preset, QtWidgets.QComboBox) else "",
             "frame_mode": self.MODES_BY_LABEL.get(frame_mode.currentText()) if isinstance(frame_mode, QtWidgets.QComboBox) else None,
             "frame_text": frame_text.text() if isinstance(frame_text, QtWidgets.QLineEdit) else "",
-            "use_comp_name": use_comp_name is not None and use_comp_name.checkState() == QtCore.Qt.Checked,
         }
         if self.session.can_publish:
             settings.update(self.row_publish_settings(row))
@@ -330,12 +337,6 @@ class AppDialog(QtWidgets.QWidget):
         if current_template in self.presets:
             renderFormatDropdown.setCurrentIndex(renderFormatDropdown.findText(current_template))
 
-        # Use comp name
-        useCompNameCheckBox = QtWidgets.QTableWidgetItem()
-        useCompNameCheckBox.setCheckState(QtCore.Qt.Checked)
-        useCompNameCheckBox.setToolTip("Use the comp name as the output file name")
-        self.ui.compTableWidget.setItem(rowPosition, 5, useCompNameCheckBox)
-
         key = comp_name.data(self.ROW_KEY_ROLE)
         frameRangeComboBox.currentIndexChanged.connect(
             lambda *_: self.refresh_frame_range(frameRangeComboBox, frameRangeLineEdit, self._items_by_key.get(key)))
@@ -357,7 +358,7 @@ class AppDialog(QtWidgets.QWidget):
         includeCheckBox = QtWidgets.QTableWidgetItem()
         includeCheckBox.setCheckState(QtCore.Qt.Unchecked if item_status == base.UNQUEUED else QtCore.Qt.Checked)
         includeCheckBox.setToolTip("Include this item in the render queue")
-        self.ui.compTableWidget.setItem(rowPosition, 6, includeCheckBox)
+        self.ui.compTableWidget.setItem(rowPosition, self.COL_INCLUDE, includeCheckBox)
 
         if self.session.can_publish:
             self._add_publish_cells(rowPosition, item)
@@ -420,8 +421,7 @@ class AppDialog(QtWidgets.QWidget):
         status_item.setFlags(status_item.flags() & ~QtCore.Qt.ItemIsEditable)
         table.setItem(row, 1, status_item)
         table.setCellWidget(row, 1, StatusTag())
-        for col in (5, 6):
-            table.setItem(row, col, QtWidgets.QTableWidgetItem())
+        table.setItem(row, self.COL_INCLUDE, QtWidgets.QTableWidgetItem())
 
         outputs = self.output_paths(item)
         self._make_row_read_only(row, outputs)
@@ -462,14 +462,13 @@ class AppDialog(QtWidgets.QWidget):
             label.setToolTip("\n".join(outputs) if outputs else "No output")
             table.setCellWidget(row, 2, label)
             # No check boxes on a finished row
-            for col in (5, 6):
-                item = table.item(row, col)
-                if item is None:
-                    item = QtWidgets.QTableWidgetItem()
-                    table.setItem(row, col, item)
-                item.setData(QtCore.Qt.CheckStateRole, None)
-                item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-                item.setToolTip("")
+            item = table.item(row, self.COL_INCLUDE)
+            if item is None:
+                item = QtWidgets.QTableWidgetItem()
+                table.setItem(row, self.COL_INCLUDE, item)
+            item.setData(QtCore.Qt.CheckStateRole, None)
+            item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+            item.setToolTip("")
         finally:
             table.blockSignals(was_blocked)
 
@@ -650,7 +649,30 @@ class AppDialog(QtWidgets.QWidget):
                 self._set_row_session_finished(row)
             else:
                 self.mark_row_finished(row, status, message, outputs=outputs)
+            if state == render_monitor.DONE and key in self._local_publishes:
+                self._rendered_publishes.append(key)
             self.apply_finished_filter()
+
+    def submit_local_publish(self, row, publish):
+        """
+            Send a rendered item's cookbook-publish job to the farm (publishing is always
+            offloaded to Deadline). A failure is shown on the row; the render is kept.
+            Returns True if it was sent.
+        """
+        result = {}
+
+        def _submit():
+            result["job_id"] = self.session.submit_publish(publish, log=self.thread_log)
+
+        try:
+            self.run_blocking_in_thread(_submit)
+        except Exception as e:
+            if row >= 0:
+                self.set_row_status(row, "warning", "Publish not sent",
+                                    "Rendered, but the publish job couldn't be sent to Deadline:\n%s" % e)
+            return False
+        logger.info("Sent the publish of %s to Deadline: job %s", publish["data"]["outputs"], result.get("job_id"))
+        return True
 
     def _on_render_finished(self, summary):
         # Kept until the window closes: its frame counting thread stops a moment after the render
@@ -673,6 +695,23 @@ class AppDialog(QtWidgets.QWidget):
             self.session.refresh()
         except base.HostError:
             pass
+        self.submit_rendered_publishes()
+
+    def submit_rendered_publishes(self):
+        """After a local render, send the cookbook-publish job of each item that rendered."""
+        keys, self._rendered_publishes = self._rendered_publishes, []
+        publishes = [(key, self._local_publishes.pop(key)) for key in keys if key in self._local_publishes]
+        self._local_publishes.clear()  # items that didn't render aren't published
+        if not publishes:
+            return
+        self.toggle_buttons(False)
+        sent = 0
+        for key, publish in publishes:
+            row = self.row_for_key(key)
+            if self.submit_local_publish(row, publish):
+                sent += 1
+        self.toggle_buttons(True)
+        self.show_hint("Sent %d publish job(s) to Deadline" % sent, ms=30000)
 
     ####################################################################################################
     # Deadline jobs: farm rows (deadline_monitor)
@@ -981,7 +1020,7 @@ class AppDialog(QtWidgets.QWidget):
                 else:
                     self.set_row_status(row, "error", result.message.split("\n")[0][:60],
                                         "Template Not Applied | %s" % result.message)
-                    include = self.ui.compTableWidget.item(row, 6)
+                    include = self.ui.compTableWidget.item(row, self.COL_INCLUDE)
                     if include is not None:
                         include.setCheckState(QtCore.Qt.Unchecked)
             published = self.sync_publish_rows(rows)
@@ -1084,7 +1123,7 @@ class AppDialog(QtWidgets.QWidget):
         for key, message in errors.items():
             row = self.row_for_key(key)
             self.set_row_status(row, "error", "Render scene failed", message)
-            include = self.ui.compTableWidget.item(row, 6)
+            include = self.ui.compTableWidget.item(row, self.COL_INCLUDE)
             if include is not None:
                 include.setCheckState(QtCore.Qt.Unchecked)
 
@@ -1098,7 +1137,7 @@ class AppDialog(QtWidgets.QWidget):
                 self.run_blocking_in_thread(lambda job=job: self.session.run_local_job(job, log=self.thread_log))
             except Exception as e:
                 self.set_row_status(row, "error", "Render scene failed", str(e))
-                include = self.ui.compTableWidget.item(row, 6)
+                include = self.ui.compTableWidget.item(row, self.COL_INCLUDE)
                 if include is not None:
                     include.setCheckState(QtCore.Qt.Unchecked)
                 try:
@@ -1108,6 +1147,8 @@ class AppDialog(QtWidgets.QWidget):
                 continue
             self.set_row_status(row, "rendering", "Render scene saved",
                                 "Local Render | Ready to Render - Render Scene Created\n%s" % job["render_scene_path"])
+            if job.get("publish"):
+                self._local_publishes[job["key"]] = job["publish"]
 
         self.update_progress_bar(100)
         self.hide_progress_bar()
@@ -1379,7 +1420,7 @@ class AppDialog(QtWidgets.QWidget):
         """
         try:
             settings = QtCore.QSettings(*self.UI_SETTINGS)
-            settings.setValue("table_header", self.ui.compTableWidget.horizontalHeader().saveState())
+            settings.setValue(self.HEADER_STATE_KEY, self.ui.compTableWidget.horizontalHeader().saveState())
             settings.setValue("window_geometry", self.window().saveGeometry())
             settings.setValue("show_finished", self.ui.showFinishedCheckBox.isChecked())
         except Exception as e:
@@ -1393,7 +1434,7 @@ class AppDialog(QtWidgets.QWidget):
             settings = QtCore.QSettings(*self.UI_SETTINGS)
             show_finished = settings.value("show_finished", False)
             self.ui.showFinishedCheckBox.setChecked(show_finished in (True, "true", "1", 1))
-            header_state = settings.value("table_header")
+            header_state = settings.value(self.HEADER_STATE_KEY)
             if header_state:
                 self.ui.compTableWidget.horizontalHeader().restoreState(header_state)
             geometry = settings.value("window_geometry")
@@ -1764,8 +1805,8 @@ class AppDialog(QtWidgets.QWidget):
 
         col = item.column()
         # TODO: Make Sure to check this each time the columns change
-        # Checkbox columns are QTableWidgetItem-based (5, 6, 7)
-        if col not in (5, 6, self.COL_PUBLISH):
+        # Checkbox columns are QTableWidgetItem-based (Include, Publish)
+        if col not in (self.COL_INCLUDE, self.COL_PUBLISH):
             return
 
         state = item.checkState()
@@ -1882,8 +1923,7 @@ class AppDialog(QtWidgets.QWidget):
             current_frame_range_text = self.ui.compTableWidget.cellWidget(current_row, 2).text()
 
         current_render_format = self.ui.compTableWidget.cellWidget(current_row, 4).currentText()
-        current_use_comp_name = self.ui.compTableWidget.item(current_row, 5).checkState()
-        current_include = self.ui.compTableWidget.item(current_row, 6).checkState()
+        current_include = self.ui.compTableWidget.item(current_row, self.COL_INCLUDE).checkState()
 
         # Get the selected rows
         selected_rows = self.ui.compTableWidget.selectionModel().selectedRows()
@@ -1915,12 +1955,8 @@ class AppDialog(QtWidgets.QWidget):
                 render_format = self.ui.compTableWidget.cellWidget(row.row(), 4)
                 render_format.setCurrentIndex(render_format.findText(current_render_format))
 
-                # Set the use comp name checkbox
-                use_comp_name = self.ui.compTableWidget.item(row.row(), 5)
-                use_comp_name.setCheckState(current_use_comp_name)
-
                 # Set the include checkbox
-                include = self.ui.compTableWidget.item(row.row(), 6)
+                include = self.ui.compTableWidget.item(row.row(), self.COL_INCLUDE)
                 include.setCheckState(current_include)
 
     ####################################################################################################
@@ -1947,7 +1983,7 @@ class AppDialog(QtWidgets.QWidget):
         publish = QtWidgets.QTableWidgetItem()
         active = state["active"] if state else self.session.default_publish()
         publish.setCheckState(QtCore.Qt.Checked if active else QtCore.Qt.Unchecked)
-        publish.setToolTip("Publish this item with the AYON Publisher (its rendered frames)")
+        publish.setToolTip("Publish this item's render with CookBook on the farm once it's rendered")
         table.setItem(row, self.COL_PUBLISH, publish)
 
         product = QtWidgets.QComboBox()
@@ -2076,7 +2112,7 @@ class AppDialog(QtWidgets.QWidget):
 
     def sync_publish_rows(self, rows):
         """
-            Bring the rows' AYON instances in line with the table. Returns {row key: result}, or
+            Store the rows' publish settings in the project. Returns {row key: result}, or
             None when publishing isn't available or failed as a whole.
         """
         if not self.session.can_publish or not rows:
@@ -2085,7 +2121,7 @@ class AppDialog(QtWidgets.QWidget):
             results = self.session.sync_publish(rows)
         except Exception as e:
             logger.error(traceback.format_exc())
-            self.show_hint("Could not update the AYON publish instances: %s" % e, ms=30000)
+            self.show_hint("Could not store the publish settings: %s" % e, ms=30000)
             return None
         for key, result in results.items():
             context = result.get("context")
@@ -2096,7 +2132,7 @@ class AppDialog(QtWidgets.QWidget):
         return results
 
     def _show_finished_publish_info(self, row, item):
-        """On a finished row, show what it publishes as (from its AYON instance)."""
+        """On a finished row, show what it publishes as (from its stored publish settings)."""
         state = self._instance_state.get(item["compId"]) if self.session.can_publish else None
         if not state:
             return
@@ -2883,8 +2919,13 @@ class DeadlineSubmissionWorker(QtCore.QObject):
                     error_message += "%s\n" % e
                     continue
                 num_successful_submissions += 1
-                self.item_update.emit(key, f"Job {str(job_id)[-8:]}",
-                                      f"Submitted comp '{comp_name}' to Deadline. Job ID: {job_id}", True)
+                detail = f"Submitted comp '{comp_name}' to Deadline. Job ID: {job_id}"
+                if job.get("publish_job_id"):
+                    detail += f"\nPublish job ID: {job['publish_job_id']}"
+                if job.get("publish_error"):
+                    detail += f"\nThe publish job wasn't submitted: {job['publish_error']}"
+                    error_message += "%s: the publish job wasn't submitted: %s\n" % (comp_name, job["publish_error"])
+                self.item_update.emit(key, f"Job {str(job_id)[-8:]}", detail, True)
                 self.job_submitted.emit(key, str(job_id))
             self.progress.emit(100, "Finished submitting to Deadline")
         except Exception as e:

@@ -14,10 +14,18 @@ Settings (settings_defaults.json, overridable per studio/site with TS_COMP_TO_RQ
 ``deadline_verify_tls``
     Check the Web Service's certificate (default true). Turn it off only to diagnose a
     certificate problem: it lets anything pretending to be the farm accept submissions.
+
+The Web Service also needs a login. It's the one CookBook submits with
+(``cookbook.deadline_credentials``): the ``deadline-webservice`` credential in Windows Credential
+Manager, else the studio's shared credentials file. CookBook must be in the rez resolve for it.
 """
+import logging
 import os
 
 from ...settings import resolve_package_path
+
+
+log = logging.getLogger(__name__)
 
 
 class DeadlineConnectionError(RuntimeError):
@@ -44,15 +52,43 @@ def describe(connection):
     return "%s://%s:%s" % (scheme, connection.get("host"), connection.get("port"))
 
 
-def connect(connection, connect_module=None):
+def web_service_login():
+    """The Deadline Web Service login, from CookBook's lookup.
+
+    Returns:
+        tuple: (username, password), or None if CookBook isn't available or has no login.
     """
-    A DeadlineConnect connection for these settings.
+    try:
+        from cookbook.deadline_credentials import get_deadline_login
+    except ImportError:
+        log.warning("CookBook isn't available, so there's no Deadline Web Service login to use.")
+        return None
+    login = get_deadline_login()
+    if login is None:
+        log.warning("No Deadline Web Service login found (Credential Manager or the shared "
+                    "credentials file).")
+    return login
+
+
+def connect(connection, connect_module=None, login=web_service_login):
+    """
+    A DeadlineConnect connection for these settings, logged in to the Web Service.
 
     :param connection: from connection_settings().
     :param connect_module: Deadline.DeadlineConnect (tests pass a stand-in).
+    :param login: returns (username, password) or None (tests pass a stand-in).
     :raises DeadlineConnectionError: settings that can't work (missing host, missing CA file, a
         DeadlineConnect without TLS support).
     """
+    deadline = _connect(connection, connect_module)
+    credentials = login()
+    if credentials:
+        deadline.SetAuthenticationCredentials(credentials[0], credentials[1])
+    return deadline
+
+
+def _connect(connection, connect_module):
+    """The DeadlineConnect connection, before logging in. See connect()."""
     if not connection.get("host") or not connection.get("port"):
         raise DeadlineConnectionError("No Deadline Web Service host/port in the settings.")
     if connect_module is None:
