@@ -32,6 +32,7 @@ class FakeConnect(object):
         self.calls.append((host, port, kwargs))
         con = type("Con", (), {})()
         con.Jobs = FakeJobs(self.reply)
+        con.SetAuthenticationCredentials = lambda user, password: self.calls.append(("login", user, password))
         return con
 
 
@@ -73,6 +74,48 @@ def test_tls_without_a_ca_uses_the_system_store_and_can_skip_verification():
     connection.connect(connection.connection_settings(settings(
         deadline_use_tls=True, deadline_verify_tls=False)), fake)
     assert fake.calls[0][2] == {"useTls": True, "caCert": None, "insecure": True}
+
+
+def test_defaults_trust_the_studio_ca_on_the_project_share(monkeypatch):
+    from ts_ae_comp_to_render_queue.settings import load_settings
+    monkeypatch.setenv("PROJECTS_ROOT", "X:")
+    conn = connection.connection_settings(load_settings([]))
+    assert conn["ca_cert"].replace("\\", "/") == "X:/__pipeline/configs/dev_tools/deadline_web_service.ca"
+
+
+def test_connection_logs_in_to_the_web_service():
+    fake = FakeConnect()
+    connection.connect(connection.connection_settings(settings()), fake, login=lambda: ("farmuser", "secret"))
+    assert fake.calls[1] == ("login", "farmuser", "secret")
+
+
+def test_without_a_login_it_connects_anyway():
+    fake = FakeConnect()
+    connection.connect(connection.connection_settings(settings()), fake, login=lambda: None)
+    assert len(fake.calls) == 1
+
+
+def test_login_comes_from_cookbook(monkeypatch):
+    import sys
+    import types
+    credentials = types.ModuleType("cookbook.deadline_credentials")
+    credentials.get_deadline_login = lambda: ("farmuser", "secret")
+    monkeypatch.setitem(sys.modules, "cookbook", types.ModuleType("cookbook"))
+    monkeypatch.setitem(sys.modules, "cookbook.deadline_credentials", credentials)
+    assert connection.web_service_login() == ("farmuser", "secret")
+
+
+def test_without_cookbook_there_is_no_login(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "cookbook.deadline_credentials", None)
+    assert connection.web_service_login() is None
+
+
+def test_no_reply_points_at_the_certificate(monkeypatch):
+    fake = FakeConnect(reply=None)
+    monkeypatch.setattr(connection, "connect", lambda conn: fake.DeadlineCon(conn["host"], conn["port"]))
+    with pytest.raises(Exception, match=r"4434\): no reply. Check the Web Service's certificate"):
+        submit.submit_job(connection.connection_settings(settings()), {}, {})
 
 
 def test_missing_ca_file_is_reported():

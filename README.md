@@ -229,8 +229,12 @@ Submissions and the job monitor both reach the Deadline Web Service through
 |---|---|---|
 | `deadline_host` / `deadline_port` | `territory.render.sparkcloud.studio` / `4434` | Web Service address |
 | `deadline_use_tls` | `true` | HTTPS (needs DeadlineConnect from Deadline 10.1+) |
-| `deadline_ca_cert` | `""` | CA certificate (.crt/.pem) for the Web Service; empty uses the system's trusted CAs. May use `{package_root}`, `$VAR` / `%VAR%` |
+| `deadline_ca_cert` | the studio's Web Service CA on the project share | CA certificate (.crt/.pem/.ca) for the Web Service; empty uses the system's trusted CAs. May use `{package_root}`, `$VAR` / `%VAR%` |
 | `deadline_verify_tls` | `true` | Check the server certificate; switch off only to diagnose |
+
+The Web Service also needs a login. The tool uses CookBook's (`cookbook.deadline_credentials`): the
+`deadline-webservice` credential in Windows Credential Manager, else the studio's shared credentials
+file. CookBook must be in the After Effects rez resolve.
 
 Set the CA path for a site in an override file listed in `TS_COMP_TO_RQ_SETTINGS`. A submission
 error names the server it tried (`https://host:port`) next to Deadline's reply.

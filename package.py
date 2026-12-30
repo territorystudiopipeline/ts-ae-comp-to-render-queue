@@ -16,6 +16,7 @@ description = \
 requires = [
     "~QtPy",
     "~ts_qt_utils",      # the studio look (StyleLoader, InfoTag) when available
+    "~cookbook",         # the Deadline Web Service login (cookbook.deadline_credentials)
 ]
 
 # Build only: RezBuild's rez_install_python byte-compiles the .py files and needs a python
