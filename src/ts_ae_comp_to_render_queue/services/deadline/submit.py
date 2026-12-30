@@ -202,7 +202,11 @@ def submit_job(connection, job_attrs, plugin_attrs, log=None):
     if isinstance(job, dict) and "_id" in job:
         log.info("Submitted Job ID: %s", job["_id"])
         return job["_id"]
-    # DeadlineConnect returns the error text (connection refused, TLS, 401...) as a string
+    # DeadlineConnect returns the error text (connection refused, 401...) as a string. It
+    # returns None when it couldn't connect at all, e.g. an untrusted certificate.
+    if job is None:
+        job = ("no reply. Check the Web Service's certificate (deadline_ca_cert) and that this "
+               "machine can reach it.")
     raise Exception("Deadline submission error (%s): %s"
                     % (deadline_connection.describe(connection), job))
 

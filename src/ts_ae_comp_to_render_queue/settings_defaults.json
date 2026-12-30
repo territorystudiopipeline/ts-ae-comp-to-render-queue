@@ -36,7 +36,7 @@
     "deadline_host": "territory.render.sparkcloud.studio",
     "deadline_port": 4434,
     "deadline_use_tls": true,
-    "deadline_ca_cert": "",
+    "deadline_ca_cert": "$PROJECTS_ROOT/__pipeline/configs/dev_tools/deadline_web_service.ca",
     "deadline_verify_tls": true,
     "qsettings_ignore_list": ["pool"],
 

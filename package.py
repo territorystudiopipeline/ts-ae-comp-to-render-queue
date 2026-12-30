@@ -18,8 +18,8 @@ requires = [
     "~QtPy",
     "~ts_qt_utils",      # the studio look (StyleLoader, InfoTag) when available
     # cookbook-publish runs on the farm with this session's environment, so the After Effects
-    # resolve needs CookBook; the window also names products with it. Weak, so the tool still
-    # renders without it.
+    # resolve needs CookBook; the window also names products with it, and the Deadline Web
+    # Service login comes from it. Weak, so the tool still renders locally without it.
     "~cookbook",
 ]
 
