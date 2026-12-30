@@ -16,6 +16,7 @@ import traceback
 
 from qtpy import QtCore, QtGui, QtWidgets
 
+from .. import logs
 from ..host import base
 from ..services import frame_ranges
 from ..services import naming
@@ -133,6 +134,7 @@ class AppDialog(QtWidgets.QWidget):
         self._deadline_summary = StatusTag(framed=True)
         self.ui.deadlinePanel.add_header_widget(self._deadline_summary)
         self.ui.compTableWidget.viewport().installEventFilter(self)
+        self.logPanel = self.add_log_panel()
 
         # Deadline pools/groups load in the background so opening the panel doesn't stall
         self._deadline_fetch_thread = None
@@ -262,6 +264,37 @@ class AppDialog(QtWidgets.QWidget):
     def _finished_key(item):
         paths = [m["path"] for m in item["outputModules"] if m["path"]]
         return item["compId"], paths[0] if paths else None
+
+    def add_log_panel(self):
+        """
+            Add the collapsible log panel (ts_qt_utils' LoggerWidget) under the Deadline settings.
+            It shows the tool's INFO, warning and error messages, and opens on warnings.
+
+            Returns:
+                LoggerWidget: The panel, or None without ts_logger or ts_qt_utils.
+        """
+        manager = logs.initialize(to_file=bool(self.session.settings.get("log_to_file", False)))
+        if manager is None:
+            return None
+        try:
+            from ts_qt_utils.widgets.logger_widget import LoggerWidget, QtLogHandler
+        except Exception as e:
+            logger.warning("ts_qt_utils' LoggerWidget isn't available, so there's no log panel: %s", e)
+            return None
+        panel = LoggerWidget(self, title="Log")
+        panel.setObjectName("logPanel")
+        # LoggerWidget connects itself through ts_logger's registry of managers, which can lose
+        # this app's manager (see logs._create_manager), so connect it to the manager directly.
+        # Replacing the "qt" handler drops any handler the widget added itself.
+        handler = QtLogHandler(name=logs.APP_NAME)
+        manager.add_handler(handler, name="qt", replace=True)
+        handler.log.connect(panel.log)
+        index = self.ui.mainLayout.indexOf(self.ui.deadlinePanel)
+        self.ui.mainLayout.insertWidget(index + 1, panel)
+        log_file = logs.log_file()
+        if log_file:
+            logger.info("Log file: %s", log_file)
+        return panel
 
     def row_settings(self, row):
         """A row as plain data for the session (see services/planner.py)."""

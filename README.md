@@ -212,6 +212,20 @@ The window uses the studio `ts_qt_utils` package: `StyleLoader` (dark theme) plu
 `ts_qt_utils` is missing, or QtPy resolves to a different Qt binding than the one already loaded
 (mixing bindings crashes Qt), the window logs a warning and falls back to plain status labels.
 
+## Log panel (ts_logger)
+
+The **Log** panel under the Deadline settings shows the tool's messages (INFO and above) with
+`ts_qt_utils`' `LoggerWidget`, and opens by itself on a warning or error. Right-click it to copy
+the messages; double-click one for its details (tracebacks).
+
+There's no log file by default. Set `log_to_file` to `true` (in `TS_COMP_TO_RQ_SETTINGS`) to also
+write one under `X:/__pipeline/logging/<user>/ts_ae_comp_to_render_queue/`, named in the panel's
+first line. If that folder can't be written, there's no file and the panel still works.
+
+`logs.py` sets up `ts_logger` once per process. Without `ts_logger` or `ts_qt_utils` there's no
+panel, and the tool logs through the host's handlers as before. `ts_logger` sets the root logger
+to DEBUG; `logs.py` puts the host's level back.
+
 ## Table and local renders
 
 - The table lists every render queue item, in queue order. Queued, needs-output and unqueued
@@ -238,6 +252,7 @@ Submissions and the job monitor both reach the Deadline Web Service through
 | `deadline_use_tls` | `true` | HTTPS (needs DeadlineConnect from Deadline 10.1+) |
 | `deadline_ca_cert` | the studio's Web Service CA on the project share | CA certificate (.crt/.pem/.ca) for the Web Service; empty uses the system's trusted CAs. May use `{package_root}`, `$VAR` / `%VAR%` |
 | `deadline_verify_tls` | `true` | Check the server certificate; switch off only to diagnose |
+| `log_to_file` | `false` | Also write the Log panel's messages to a file under the studio logging folder |
 
 The Web Service also needs a login. The tool uses CookBook's (`cookbook.deadline_credentials`): the
 `deadline-webservice` credential in Windows Credential Manager, else the studio's shared credentials
